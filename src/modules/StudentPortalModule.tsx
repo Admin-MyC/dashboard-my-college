@@ -48,6 +48,7 @@ export const StudentPortalModule: React.FC<Props> = ({
     libraryBooks,
     colleges,
     hasRolePermission,
+    schoolCycles,
   } = useApp();
 
   const [activeTab, setActiveTab] = useState<'mis_tareas' | 'mis_examenes' | 'mis_comunicados' | 'mi_biblioteca'>(
@@ -72,6 +73,24 @@ export const StudentPortalModule: React.FC<Props> = ({
     ) || students[0];
 
   const college = activeCollege || (studentRecord ? colleges.find((c) => c.id === studentRecord.colegioId) : colleges[0]);
+
+  // Ciclos escolares del plantel
+  const collegeCycles = React.useMemo(() => {
+    return (schoolCycles || []).filter((c) => c.colegioId === college?.id);
+  }, [schoolCycles, college?.id]);
+
+  const [selectedCycleId, setSelectedCycleId] = useState<string>(() => {
+    const act = (schoolCycles || []).find((c) => c.colegioId === college?.id && c.activo);
+    return act?.id || (schoolCycles || []).find((c) => c.colegioId === college?.id)?.id || '';
+  });
+
+  const activeCycle = React.useMemo(() => {
+    return (
+      collegeCycles.find((c) => c.id === selectedCycleId) ||
+      collegeCycles.find((c) => c.activo) ||
+      collegeCycles[0]
+    );
+  }, [collegeCycles, selectedCycleId]);
 
   if (studentRecord && studentRecord.estatus === 'baja') {
     return (
@@ -136,10 +155,11 @@ export const StudentPortalModule: React.FC<Props> = ({
     return nowTimestamp >= scheduledDate.getTime();
   };
 
-  // Tasks and exams filtered for this college / student group (excluyendo borradores no publicados)
+  // Tasks and exams filtered for this college / student group and selected cycle (excluyendo borradores no publicados)
   const allTasks = tasksExams.filter(
     (t) =>
       (!college || t.colegioId === college.id) &&
+      (!selectedCycleId || !t.cicloId || t.cicloId === selectedCycleId) &&
       (t.tipo === 'tarea' || t.tipo === 'proyecto') &&
       t.estado !== 'Borrador' &&
       matchesStudentGroup(t.gradoGrupo, t.gruposAsignados)
@@ -148,13 +168,16 @@ export const StudentPortalModule: React.FC<Props> = ({
   const allExams = tasksExams.filter(
     (t) =>
       (!college || t.colegioId === college.id) &&
+      (!selectedCycleId || !t.cicloId || t.cicloId === selectedCycleId) &&
       t.tipo === 'examen' &&
       t.estado !== 'Borrador' &&
       matchesStudentGroup(t.gradoGrupo, t.gruposAsignados)
   );
 
   const allNotices = notices.filter(
-    (n) => !college || n.colegioId === college.id
+    (n) =>
+      (!college || n.colegioId === college.id) &&
+      (!selectedCycleId || !n.cicloId || n.cicloId === selectedCycleId)
   );
 
   const allBooks = libraryBooks.filter(
@@ -184,6 +207,26 @@ export const StudentPortalModule: React.FC<Props> = ({
   const [borrowedBookIds, setBorrowedBookIds] = useState<string[]>([]);
   const [bookNotice, setBookNotice] = useState<string | null>(null);
   const [viewingPdfBook, setViewingPdfBook] = useState<LibraryBook | null>(null);
+
+  const findStudentTaskSubmission = (task: any) => {
+    if (!Array.isArray(task?.entregasEvidencias)) return undefined;
+    const studentFullName = studentRecord
+      ? `${studentRecord.nombre} ${studentRecord.apellidos}`.trim().toLowerCase()
+      : '';
+    return task.entregasEvidencias.find(
+      (ev: any) =>
+        (studentRecord?.id && ev.estudianteId === studentRecord.id) ||
+        (currentUser?.id && ev.estudianteId === currentUser.id) ||
+        (studentRecord?.matricula && ev.matricula && ev.matricula === studentRecord.matricula) ||
+        (studentFullName && ev.estudianteNombre?.trim().toLowerCase() === studentFullName)
+    );
+  };
+
+  const completedTasksCount = React.useMemo(() => {
+    return allTasks.filter(
+      (task) => Boolean(findStudentTaskSubmission(task)) || completedTaskIds.includes(task.id)
+    ).length;
+  }, [allTasks, completedTaskIds, studentRecord, currentUser]);
 
   const handleToggleTaskComplete = (taskId: string) => {
     setCompletedTaskIds((prev) =>
@@ -302,44 +345,68 @@ export const StudentPortalModule: React.FC<Props> = ({
         )}
       </div>
 
-      {/* Tabs Switcher for Student View */}
-      <div className="flex flex-wrap gap-2 p-1.5 bg-slate-200/70 rounded-2xl w-fit">
-        {[
-          { id: 'mis_tareas', label: 'Mis Tareas', icon: BookOpen, count: allTasks.length },
-          { id: 'mis_examenes', label: 'Mis Exámenes', icon: Award, count: allExams.length },
-          { id: 'mis_comunicados', label: 'Mis Comunicados', icon: Bell, count: allNotices.length },
-          { id: 'mi_biblioteca', label: 'Mi Biblioteca', icon: Library, count: allBooks.length },
-        ]
-          .filter((tab) => hasRolePermission(currentUser.rol, tab.id))
-          .map((tab) => {
-          const Icon = tab.icon;
-          const isSelected = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => {
-                setActiveTab(tab.id as any);
-                if (onNavigateTab) onNavigateTab(tab.id);
-              }}
-              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                isSelected
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
-              }`}
-            >
-              <Icon className={`w-4 h-4 ${isSelected ? 'text-indigo-600' : 'text-slate-500'}`} />
-              <span>{tab.label}</span>
-              <span
-                className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono ${
-                  isSelected ? 'bg-indigo-100 text-indigo-900 font-bold' : 'bg-slate-300/60 text-slate-700'
+      {/* Tabs Switcher and Cycle Selector for Student View */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-2 p-1.5 bg-slate-200/70 rounded-2xl w-fit">
+          {[
+            { id: 'mis_tareas', label: 'Mis Tareas', icon: BookOpen, count: allTasks.length },
+            { id: 'mis_examenes', label: 'Mis Exámenes', icon: Award, count: allExams.length },
+            { id: 'mis_comunicados', label: 'Mis Comunicados', icon: Bell, count: allNotices.length },
+            { id: 'mi_biblioteca', label: 'Mi Biblioteca', icon: Library, count: allBooks.length },
+          ]
+            .filter((tab) => hasRolePermission(currentUser.rol, tab.id))
+            .map((tab) => {
+            const Icon = tab.icon;
+            const isSelected = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  setActiveTab(tab.id as any);
+                  if (onNavigateTab) onNavigateTab(tab.id);
+                }}
+                className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  isSelected
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
                 }`}
               >
-                {tab.count}
-              </span>
-            </button>
-          );
-        })}
+                <Icon className={`w-4 h-4 ${isSelected ? 'text-indigo-600' : 'text-slate-500'}`} />
+                <span>{tab.label}</span>
+                <span
+                  className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono ${
+                    isSelected ? 'bg-indigo-100 text-indigo-900 font-bold' : 'bg-slate-300/60 text-slate-700'
+                  }`}
+                >
+                  {tab.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {collegeCycles.length > 0 && (
+          <div className="flex items-center gap-2 bg-white px-3.5 py-2 rounded-2xl border border-slate-200 shadow-2xs self-start sm:self-auto">
+            <Calendar className="w-4 h-4 text-indigo-600" />
+            <div className="text-left">
+              <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                Ciclo Escolar:
+              </label>
+              <select
+                value={selectedCycleId}
+                onChange={(e) => setSelectedCycleId(e.target.value)}
+                className="bg-transparent text-xs font-bold text-slate-900 focus:outline-none cursor-pointer pr-1"
+              >
+                {collegeCycles.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.nombre} {c.activo ? '★ (Activo)' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* TAB 1: MIS TAREAS */}
@@ -356,7 +423,7 @@ export const StudentPortalModule: React.FC<Props> = ({
               </p>
             </div>
             <span className="text-xs font-bold text-slate-500 bg-slate-100 px-3 py-1 rounded-full">
-              Completadas: {completedTaskIds.length} de {allTasks.length}
+              Completadas: {completedTasksCount} de {allTasks.length}
             </span>
           </div>
 
@@ -367,16 +434,8 @@ export const StudentPortalModule: React.FC<Props> = ({
           ) : (
             <div className="space-y-3.5">
               {allTasks.map((task) => {
-                const existingSubmission = Array.isArray(task.entregasEvidencias)
-                  ? task.entregasEvidencias.find(
-                      (ev) =>
-                        ev.estudianteId === (studentRecord?.id || currentUser.id) ||
-                        (studentRecord &&
-                          ev.estudianteNombre.toLowerCase() ===
-                            `${studentRecord.nombre} ${studentRecord.apellidos}`.toLowerCase())
-                    )
-                  : undefined;
-                const isCompleted = completedTaskIds.includes(task.id) || Boolean(existingSubmission);
+                const existingSubmission = findStudentTaskSubmission(task);
+                const isCompleted = Boolean(existingSubmission) || completedTaskIds.includes(task.id);
                 return (
                   <div
                     key={task.id}
@@ -406,18 +465,26 @@ export const StudentPortalModule: React.FC<Props> = ({
                         </div>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => handleToggleTaskComplete(task.id)}
-                        className={`p-2 rounded-xl transition-colors cursor-pointer shrink-0 ${
-                          isCompleted
-                            ? 'bg-emerald-600 text-white'
-                            : 'bg-slate-100 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50'
-                        }`}
-                        title={isCompleted ? 'Marcar como pendiente' : 'Marcar como entregada'}
-                      >
-                        <Check className="w-4 h-4 stroke-[3]" />
-                      </button>
+                      {isCompleted ? (
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-[11px] font-bold shrink-0 shadow-2xs">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Completada</span>
+                        </span>
+                      ) : task.solicitarEvidencia === false ? (
+                        <button
+                          type="button"
+                          onClick={() => handleToggleTaskComplete(task.id)}
+                          className="p-2 rounded-xl transition-colors cursor-pointer shrink-0 bg-slate-100 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50"
+                          title="Marcar como entregada"
+                        >
+                          <Check className="w-4 h-4 stroke-[3]" />
+                        </button>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-bold shrink-0">
+                          <Clock className="w-3.5 h-3.5" />
+                          <span>Pendiente</span>
+                        </span>
+                      )}
                     </div>
 
                     {task.instrucciones && (

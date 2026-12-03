@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import { app } from '../server/app';
-import { connectDB } from '../server/db/connection';
+import { connectDB, isDBConnected } from '../server/db/connection';
+import { ensurePersistentSessionSecret } from '../server/security/sessionAuth';
 
 let isDbConnecting = false;
 
@@ -9,7 +10,10 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   if (!isDbConnecting) {
     isDbConnecting = true;
     try {
-      await connectDB();
+      const connected = await connectDB();
+      if (connected || isDBConnected()) {
+        await ensurePersistentSessionSecret();
+      }
     } catch (err: any) {
       console.warn('[Vercel Serverless] Error en conexión a MongoDB:', err?.message || err);
     } finally {

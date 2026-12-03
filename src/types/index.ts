@@ -406,8 +406,9 @@ export interface College {
   modulosHabilitados: CollegeModuleId[];
   estadoPago: PaymentStatus;
   plan: PlanType;
-  operacion?: CollegeOperationType; // 'demo' (1 mes a partir de creadoEn) | 'plan' (permanente)
-  fechaExpiracionDemo?: string; // ISO date string of 1 month after creation when operacion === 'demo'
+  operacion?: CollegeOperationType; // 'demo' (1 o 2 meses a partir de creadoEn) | 'plan' (permanente)
+  demoDuracionMeses?: 1 | 2; // Duración de la prueba Demo: 1 mes o 2 meses a partir de la fecha de alta
+  fechaExpiracionDemo?: string; // ISO date string of 1 or 2 months after creation when operacion === 'demo'
   modoSoporteActivo?: boolean; // Si está activo, el usuario de soporte ingresa sin autorización del administrador
   modoSoporteDesactivadoPermanentemente?: boolean; // Una vez desactivado o no activado al alta, ya no se puede volver a activar
   solicitudReanudacionDemoEnviada?: boolean;
@@ -757,6 +758,7 @@ export interface IncidentRecord {
   estudianteNombre: string;
   gradoGrupo: string;
   reportadoPor: string;
+  destinatarios?: string[]; // A quién le llegará el reporte / Notificados (Coordinador, Prefecto, etc.)
   tipo: 'Leve' | 'Grave' | 'Reconocimiento' | 'Citatorio Tutor';
   descripcion: string;
   fecha: string;
@@ -893,6 +895,7 @@ export type NoticeCommunicationType =
 export interface Notice {
   id: string;
   colegioId: string; // or 'todos'
+  cicloId?: string; // Ciclo escolar al que pertenece el comunicado
   titulo: string;
   contenido: string;
   tipoComunicado?: NoticeCommunicationType;
@@ -1078,6 +1081,7 @@ export interface TaskOrExam {
 export interface AttendanceRecord {
   id: string;
   colegioId: string;
+  cicloId?: string; // Ciclo escolar al que pertenece el registro de asistencia
   estudianteId: string;
   estudianteNombre: string;
   matricula: string;
@@ -1507,6 +1511,7 @@ export interface MonthlyTuitionRecord {
   id: string;
   colegioId: string;
   campusId?: string;
+  cicloId?: string; // Ciclo escolar de la colegiatura/pago
   estudianteId: string;
   mesClave: string; // ej. "2026-10", "2026-09", "2026-08"
   mesEtiqueta: string; // ej. "Octubre 2026"
@@ -1614,7 +1619,7 @@ export const SYSTEM_MODULES_REGISTRY: SystemModulePermDef[] = [
   },
   {
     id: 'permisos',
-    label: 'Permisos',
+    label: 'Módulos',
     sublabel: 'Control de Perfiles',
     descripcion: 'Configuración de permisos y visibilidad de módulos por cada perfil de usuario.',
     categoria: 'Panel Global',

@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { StudentDiscount, DiscountType, EducationalLevelId, Student } from '../types';
+import { calculatePlatformFee } from '../utils/feeCalculator';
 
 interface DiscountsManagerProps {
   primaryColor?: string;
@@ -43,6 +44,7 @@ export const DiscountsManager: React.FC<DiscountsManagerProps> = ({
     currentUser,
     students,
     billingConcepts,
+    platformFeeConfig,
     studentDiscounts,
     addStudentDiscount,
     updateStudentDiscount,
@@ -128,6 +130,9 @@ export const DiscountsManager: React.FC<DiscountsManagerProps> = ({
     return activeConcepts.find((c) => c.id === selectedConceptoId) || null;
   }, [activeConcepts, selectedConceptoId]);
 
+  const getPublishedConceptBreakdown = (basePrecio: number) =>
+    calculatePlatformFee(basePrecio, platformFeeConfig, activeCollege?.id);
+
   // Filtered students for adding to discount
   const filteredStudents = useMemo(() => {
     return collegeStudents.filter((st) => {
@@ -209,11 +214,14 @@ export const DiscountsManager: React.FC<DiscountsManagerProps> = ({
       return;
     }
 
-    if (tipoDescuento === 'fijo' && selectedConcept && val > selectedConcept.precio) {
-      setFormError(
-        `El descuento fijo ($${val.toFixed(2)}) no puede exceder el precio del concepto ($${selectedConcept.precio.toFixed(2)}).`
-      );
-      return;
+    if (tipoDescuento === 'fijo' && selectedConcept) {
+      const maxPublishedTotal = getPublishedConceptBreakdown(selectedConcept.precio).montoTotal;
+      if (val > maxPublishedTotal) {
+        setFormError(
+          `El descuento fijo ($${val.toFixed(2)}) no puede exceder el monto total a publicar del concepto ($${maxPublishedTotal.toFixed(2)}).`
+        );
+        return;
+      }
     }
 
     if (selectedStudentIds.length === 0) {
@@ -298,23 +306,29 @@ export const DiscountsManager: React.FC<DiscountsManagerProps> = ({
     });
   }, [approvedDiscounts, filterType, searchTerm, collegeStudents]);
 
-  // Live calculator helper for preview in modal
+  // Live calculator helper for preview in modal (calculated over Monto total a publicar including platform commission)
   const previewCalculation = useMemo(() => {
     const val = parseFloat(valorDescuento) || 0;
-    const basePrice = selectedConcept ? selectedConcept.precio : 0;
+    const feeBreakdown = selectedConcept
+      ? calculatePlatformFee(selectedConcept.precio, platformFeeConfig, activeCollege?.id)
+      : null;
+    const basePrice = feeBreakdown ? feeBreakdown.montoTotal : 0;
     let discAmount = 0;
     if (tipoDescuento === 'porcentaje') {
-      discAmount = (basePrice * Math.min(100, Math.max(0, val))) / 100;
+      discAmount = Math.round(((basePrice * Math.min(100, Math.max(0, val))) / 100) * 100) / 100;
     } else {
-      discAmount = Math.min(basePrice, Math.max(0, val));
+      discAmount = Math.round(Math.min(basePrice, Math.max(0, val)) * 100) / 100;
     }
-    const finalPrice = Math.max(0, basePrice - discAmount);
+    const finalPrice = Math.max(0, Math.round((basePrice - discAmount) * 100) / 100);
     return {
+      rawPrice: feeBreakdown ? feeBreakdown.montoBase : 0,
+      commissionAmount: feeBreakdown ? feeBreakdown.comisionMonto : 0,
+      etiquetaComision: feeBreakdown ? feeBreakdown.etiquetaComision : '',
       basePrice,
       discAmount,
       finalPrice,
     };
-  }, [valorDescuento, selectedConcept, tipoDescuento]);
+  }, [valorDescuento, selectedConcept, tipoDescuento, platformFeeConfig, activeCollege?.id]);
 
   // Total unique students with approved discount
   const uniqueBeneficiaries = useMemo(() => {
@@ -469,7 +483,7 @@ export const DiscountsManager: React.FC<DiscountsManagerProps> = ({
                         <strong>Concepto:</strong> {pending.conceptoNombre}
                         {conceptMatch && (
                           <span className="text-slate-400 font-mono ml-1">
-                            (Precio base: ${conceptMatch.precio.toFixed(2)} MXN)
+                            (Monto total a publicar: ${getPublishedConceptBreakdown(conceptMatch.precio).montoTotal.toLocaleString('es-MX', { minimumFractionDigits: 2 })} MXN)
                           </span>
                         )}
                       </span>
@@ -670,7 +684,7 @@ export const DiscountsManager: React.FC<DiscountsManagerProps> = ({
                       </span>
                       {conceptMatch && (
                         <span className="text-slate-500 font-mono">
-                          (Precio base: ${conceptMatch.precio.toFixed(2)} MXN)
+                          (Monto total a publicar: ${getPublishedConceptBreakdown(conceptMatch.precio).montoTotal.toLocaleString('es-MX', { minimumFractionDigits: 2 })} MXN)
                         </span>
                       )}
                       <span>•</span>
@@ -791,14 +805,14 @@ export const DiscountsManager: React.FC<DiscountsManagerProps> = ({
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                       {studentMatches.map((st) => {
                         if (!st) return null;
-                        const base = conceptMatch ? conceptMatch.precio : 0;
+                        const base = conceptMatch ? getPublishedConceptBreakdown(conceptMatch.precio).montoTotal : 0;
                         let disc = 0;
                         if (item.tipoDescuento === 'porcentaje') {
-                          disc = (base * item.valor) / 100;
+                          disc = Math.round(((base * item.valor) / 100) * 100) / 100;
                         } else {
-                          disc = Math.min(base, item.valor);
+                          disc = Math.round(Math.min(base, item.valor) * 100) / 100;
                         }
-                        const finalAmt = Math.max(0, base - disc);
+                        const finalAmt = Math.max(0, Math.round((base - disc) * 100) / 100);
 
                         return (
                           <div
@@ -959,16 +973,30 @@ export const DiscountsManager: React.FC<DiscountsManagerProps> = ({
                         className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 focus:outline-hidden focus:border-slate-500 font-medium text-slate-900 bg-white"
                       >
                         <option value="todos">🌐 Aplica a Todos los Conceptos de Cobro</option>
-                        {activeConcepts.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.concepto} (${c.precio.toFixed(2)} MXN)
-                          </option>
-                        ))}
+                        {activeConcepts.map((c) => {
+                          const publishedTotal = getPublishedConceptBreakdown(c.precio).montoTotal;
+                          return (
+                            <option key={c.id} value={c.id}>
+                              {c.concepto} (Total a publicar: ${publishedTotal.toLocaleString('es-MX', { minimumFractionDigits: 2 })} MXN)
+                            </option>
+                          );
+                        })}
                       </select>
                       {selectedConcept && (
-                        <span className="text-[11px] text-indigo-700 font-bold mt-1 block">
-                          Precio regular: ${selectedConcept.precio.toFixed(2)} MXN
-                        </span>
+                        <div className="mt-1.5 p-2.5 rounded-xl bg-indigo-50/80 border border-indigo-200/80 space-y-1 text-[11px]">
+                          <div className="flex justify-between text-slate-600">
+                            <span>Precio base del concepto:</span>
+                            <span className="font-mono">${previewCalculation.rawPrice.toLocaleString('es-MX', { minimumFractionDigits: 2 })} MXN</span>
+                          </div>
+                          <div className="flex justify-between text-slate-600">
+                            <span>Comisión de plataforma ({previewCalculation.etiquetaComision}):</span>
+                            <span className="font-mono">+${previewCalculation.commissionAmount.toLocaleString('es-MX', { minimumFractionDigits: 2 })} MXN</span>
+                          </div>
+                          <div className="flex justify-between text-indigo-800 font-black border-t border-indigo-200/70 pt-1">
+                            <span>Monto total a publicar:</span>
+                            <span className="font-mono">${previewCalculation.basePrice.toLocaleString('es-MX', { minimumFractionDigits: 2 })} MXN</span>
+                          </div>
+                        </div>
                       )}
                     </div>
 
@@ -1062,25 +1090,27 @@ export const DiscountsManager: React.FC<DiscountsManagerProps> = ({
                       {selectedConcept ? (
                         <div className="space-y-1 text-xs">
                           <div className="flex justify-between text-slate-500">
-                            <span>Precio base:</span>
-                            <span className="font-mono">${previewCalculation.basePrice.toFixed(2)}</span>
+                            <span>Monto total a publicar:</span>
+                            <span className="font-mono">${previewCalculation.basePrice.toLocaleString('es-MX', { minimumFractionDigits: 2 })}</span>
                           </div>
                           <div className="flex justify-between text-rose-600 font-bold">
-                            <span>Descuento aplicado:</span>
-                            <span className="font-mono">-${previewCalculation.discAmount.toFixed(2)}</span>
+                            <span>
+                              Descuento aplicado{tipoDescuento === 'porcentaje' ? ` (${valorDescuento || 0}%)` : ''}:
+                            </span>
+                            <span className="font-mono">-${previewCalculation.discAmount.toLocaleString('es-MX', { minimumFractionDigits: 2 })}</span>
                           </div>
                           <div className="flex justify-between text-emerald-700 font-black text-xs sm:text-sm border-t border-slate-200 pt-1">
                             <span>Paga el alumno:</span>
                             <span className="font-mono">
-                              ${previewCalculation.finalPrice.toFixed(2)} MXN
+                              ${previewCalculation.finalPrice.toLocaleString('es-MX', { minimumFractionDigits: 2 })} MXN
                             </span>
                           </div>
                         </div>
                       ) : (
                         <p className="text-xs text-slate-500 leading-snug">
                           {tipoDescuento === 'porcentaje'
-                            ? `Se descontará el ${valorDescuento || 0}% sobre cada cobro del alumno.`
-                            : `Se restará $${valorDescuento || 0} MXN directo sobre cada cobro.`}
+                            ? `Se descontará el ${valorDescuento || 0}% sobre el monto total a publicar de cada cobro (incluyendo la comisión por uso de la plataforma).`
+                            : `Se restará $${valorDescuento || 0} MXN directo sobre el monto total a publicar de cada cobro.`}
                         </p>
                       )}
                     </div>

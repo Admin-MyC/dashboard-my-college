@@ -40,6 +40,7 @@ import { StudentCsvImportModal } from '../components/StudentCsvImportModal';
 import { compressImageFile } from '../utils/imageCompressor';
 import { getGradePeriodsForModalidad } from '../utils/reportCardPdfGenerator';
 import { SafeImage } from '../components/SafeImage';
+import { getStudentAvatarFallback } from '../utils/imageUtils';
 
 export const StudentsModule: React.FC = () => {
   const {
@@ -653,7 +654,9 @@ export const StudentsModule: React.FC = () => {
       rol: 'alumno',
       colegioId: activeCollege.id,
       cargo: `Alumno (${formNivel} · ${formGrado})`,
-      avatar: newStudentData.foto || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=80',
+      avatar:
+        newStudentData.foto ||
+        getStudentAvatarFallback(`${formNombre.trim()} ${formApellidos.trim()}`, formGrado),
       activo: true,
       estudianteId: studentId,
     });

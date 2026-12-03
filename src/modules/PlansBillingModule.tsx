@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { College, TutorFiscalData } from '../types';
+import { addMonthsToIsoDate, getCollegeDemoStatus } from '../utils/demoStatusHelper';
 
 interface PlanCostConfig {
   precioBaseMensual: number;
@@ -314,30 +315,43 @@ export const PlansBillingModule: React.FC = () => {
   };
 
   // Cambiar tipo de operación de un colegio rápidamente
-  const handleToggleOperacion = (college: College, newOperacion: 'demo' | 'plan') => {
-    if ((college.operacion || 'plan') === newOperacion) return;
+  const handleToggleOperacion = (
+    college: College,
+    targetMode: 'demo_1' | 'demo_2' | 'plan'
+  ) => {
+    const currentMode =
+      (college.operacion || 'plan') === 'plan'
+        ? 'plan'
+        : college.demoDuracionMeses === 2
+        ? 'demo_2'
+        : 'demo_1';
+    if (currentMode === targetMode) return;
 
-    if (newOperacion === 'plan') {
+    if (targetMode === 'plan') {
       updateCollege(college.id, {
         operacion: 'plan',
+        demoDuracionMeses: 1,
         plan: 'Plan',
         montoMensual: planConfig.precioBaseMensual,
-        estadoPago: 'al_corriente'
+        estadoPago: 'al_corriente',
       });
-      showToast(`"${college.nombre}" cambiado a modalidad Plan ($${planConfig.precioBaseMensual.toLocaleString()}/mes).`);
+      showToast(
+        `"${college.nombre}" cambiado a modalidad Plan ($${planConfig.precioBaseMensual.toLocaleString()}/mes).`
+      );
     } else {
-      const baseDate = college.creadoEn ? new Date(college.creadoEn) : new Date();
-      const expDate = new Date(baseDate);
-      expDate.setMonth(expDate.getMonth() + 1);
-      const expStr = expDate.toISOString().split('T')[0];
+      const months: 1 | 2 = targetMode === 'demo_2' ? 2 : 1;
+      const expStr = addMonthsToIsoDate(college.creadoEn, months);
 
       updateCollege(college.id, {
         operacion: 'demo',
+        demoDuracionMeses: months,
         plan: 'Demo',
         montoMensual: 0,
-        fechaExpiracionDemo: college.fechaExpiracionDemo || expStr
+        fechaExpiracionDemo: expStr,
       });
-      showToast(`"${college.nombre}" cambiado a modalidad Demo (1 mes).`);
+      showToast(
+        `"${college.nombre}" cambiado a modalidad Demo (${months === 2 ? '2 meses' : '1 mes'}).`
+      );
     }
   };
 
@@ -563,24 +577,39 @@ export const PlansBillingModule: React.FC = () => {
     showToast(`Reporte contable ${selectedPeriod} descargado en formato CSV/Excel.`);
   };
 
-  // Calcular días restantes de Demo
+  // Calcular días restantes de Demo (1 o 2 meses)
   const getDemoRemainingInfo = (college: College) => {
-    if (college.operacion !== 'demo') return null;
-    const expStr = college.fechaExpiracionDemo;
-    if (!expStr) return { expired: false, text: '30 días restantes', days: 30 };
+    const status = getCollegeDemoStatus(college);
+    if (!status) return null;
 
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const expDate = new Date(`${expStr}T23:59:59`);
-    const diffDays = Math.ceil((expDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-
-    if (diffDays < 0) {
-      return { expired: true, text: `Finalizó hace ${Math.abs(diffDays)} día(s)`, days: diffDays };
+    if (status.expired) {
+      return {
+        expired: true,
+        warning10Days: false,
+        expirationDate: status.expirationDate,
+        text:
+          status.daysRemaining === 0
+            ? 'Expiró hoy (Panel bloqueado)'
+            : `Finalizó hace ${Math.abs(status.daysRemaining)} día(s)`,
+        days: status.daysRemaining,
+      };
     }
-    if (diffDays === 0) {
-      return { expired: false, text: 'Vence hoy', days: 0 };
+    if (status.isExpiringSoon10Days) {
+      return {
+        expired: false,
+        warning10Days: true,
+        expirationDate: status.expirationDate,
+        text: `Últimos 10 días · Quedan ${status.daysRemaining} día(s)`,
+        days: status.daysRemaining,
+      };
     }
-    return { expired: false, text: `${diffDays} día(s) restantes`, days: diffDays };
+    return {
+      expired: false,
+      warning10Days: false,
+      expirationDate: status.expirationDate,
+      text: `${status.daysRemaining} día(s) restantes`,
+      days: status.daysRemaining,
+    };
   };
 
   return (
@@ -594,16 +623,15 @@ export const PlansBillingModule: React.FC = () => {
       )}
 
       {/* Encabezado Principal */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900">Planes, Operación y Contabilidad</h1>
-          <p className="text-slate-500 mt-1 text-sm">
-            Supervisa el tipo de operación de cada colegio, configura el costo del Plan y gestiona tu facturación y contabilidad mensual.
-          </p>
-        </div>
+      <div className="space-y-1">
+        <h1 className="text-2xl font-bold text-slate-900">Planes, Operación y Contabilidad</h1>
+        <p className="text-slate-500 text-sm">
+          Supervisa el tipo de operación de cada colegio, configura el costo del Plan y gestiona tu facturación y contabilidad mensual.
+        </p>
+      </div>
 
-        {/* Navegación de Pestañas */}
-        <div className="flex flex-wrap bg-slate-100 p-1.5 rounded-xl border border-slate-200 gap-1">
+      {/* Navegación de Pestañas debajo del Encabezado */}
+      <div className="flex flex-wrap bg-slate-100 p-1.5 rounded-xl border border-slate-200 gap-1 w-fit">
           <button
             onClick={() => setActiveTab('colegios')}
             className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition-all ${
@@ -643,7 +671,6 @@ export const PlansBillingModule: React.FC = () => {
             )}
           </button>
         </div>
-      </div>
 
       {/* =====================================================================
           PESTAÑA 1: COLEGIOS Y TIPO DE OPERACIÓN
@@ -682,7 +709,7 @@ export const PlansBillingModule: React.FC = () => {
                 </div>
               </div>
               <p className="text-2xl font-bold text-slate-900 mt-2">{statsColegios.enDemo}</p>
-              <p className="text-xs text-amber-600 font-medium mt-1">Demostración de 1 mes desde alta</p>
+              <p className="text-xs text-amber-600 font-medium mt-1">Demostración de 1 o 2 meses desde alta</p>
             </div>
 
             <div className="bg-white p-5 rounded-2xl border border-indigo-200/80 shadow-xs">
@@ -744,7 +771,7 @@ export const PlansBillingModule: React.FC = () => {
                     : 'bg-amber-50 text-amber-700 hover:bg-amber-100'
                 }`}
               >
-                Demo 1 Mes ({statsColegios.enDemo})
+                Demo 1 o 2 Meses ({statsColegios.enDemo})
               </button>
             </div>
           </div>
@@ -807,7 +834,12 @@ export const PlansBillingModule: React.FC = () => {
                           {op === 'plan' ? (
                             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
                               <CheckCircle2 className="w-3.5 h-3.5" />
-                              2.- Plan (Permanente)
+                              3.- Plan (Permanente)
+                            </span>
+                          ) : college.demoDuracionMeses === 2 ? (
+                            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                              <Clock className="w-3.5 h-3.5" />
+                              2.- Demo (2 Meses)
                             </span>
                           ) : (
                             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold bg-amber-50 text-amber-800 border border-amber-200">
@@ -827,14 +859,20 @@ export const PlansBillingModule: React.FC = () => {
                             <div className="text-xs">
                               <div
                                 className={`font-bold flex items-center gap-1 ${
-                                  demoInfo?.expired ? 'text-rose-600' : 'text-amber-700'
+                                  demoInfo?.expired
+                                    ? 'text-rose-600'
+                                    : demoInfo?.warning10Days
+                                    ? 'text-orange-600'
+                                    : 'text-amber-700'
                                 }`}
                               >
-                                {demoInfo?.expired && <AlertTriangle className="w-3.5 h-3.5" />}
+                                {(demoInfo?.expired || demoInfo?.warning10Days) && (
+                                  <AlertTriangle className="w-3.5 h-3.5" />
+                                )}
                                 {demoInfo?.text}
                               </div>
                               <p className="text-slate-400">
-                                Vence: {college.fechaExpiracionDemo || '1 mes desde alta'}
+                                Vence: {demoInfo?.expirationDate || college.fechaExpiracionDemo || 'Al finalizar prueba'}
                               </p>
                             </div>
                           )}
@@ -884,23 +922,27 @@ export const PlansBillingModule: React.FC = () => {
 
                         <td className="py-4 px-5 text-right">
                           <div className="flex items-center justify-end gap-2">
-                            {op === 'demo' ? (
-                              <button
-                                onClick={() => handleToggleOperacion(college, 'plan')}
-                                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700 transition-colors shadow-2xs"
-                                title="Pasar este colegio a operación Plan Permanente"
-                              >
-                                Pasar a Plan
-                              </button>
-                            ) : (
-                              <button
-                                onClick={() => handleToggleOperacion(college, 'demo')}
-                                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 transition-colors"
-                                title="Cambiar a modalidad Demo de 1 mes"
-                              >
-                                Cambiar a Demo
-                              </button>
-                            )}
+                            <select
+                              value={
+                                op === 'plan'
+                                  ? 'plan'
+                                  : college.demoDuracionMeses === 2
+                                  ? 'demo_2'
+                                  : 'demo_1'
+                              }
+                              onChange={(e) =>
+                                handleToggleOperacion(
+                                  college,
+                                  e.target.value as 'demo_1' | 'demo_2' | 'plan'
+                                )
+                              }
+                              className="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-200 bg-white text-slate-800 cursor-pointer focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                              title="Cambiar modalidad de operación del colegio"
+                            >
+                              <option value="demo_1">1.- Demo (1 Mes)</option>
+                              <option value="demo_2">2.- Demo (2 Meses)</option>
+                              <option value="plan">3.- Plan Permanente</option>
+                            </select>
 
                             <button
                               onClick={() => handleOpenFiscalModal(college)}

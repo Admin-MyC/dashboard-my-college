@@ -5,6 +5,7 @@ import { fileURLToPath } from 'url';
 import { app } from './server/app';
 import { connectDB } from './server/db/connection';
 import { seedDatabaseIfEmpty } from './server/db/seed';
+import { ensurePersistentSessionSecret } from './server/security/sessionAuth';
 
 dotenv.config();
 
@@ -40,6 +41,7 @@ async function startServer() {
     .then(async (connected) => {
       if (connected) {
         await seedDatabaseIfEmpty();
+        await ensurePersistentSessionSecret();
       }
     })
     .catch((err) => {

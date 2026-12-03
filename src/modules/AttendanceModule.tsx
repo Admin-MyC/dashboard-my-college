@@ -30,9 +30,11 @@ import {
   Lock,
   VideoOff,
   ExternalLink,
+  Download,
 } from 'lucide-react';
+import * as XLSX from 'xlsx';
 import jsQR from 'jsqr';
-import { Student, AttendanceRecord, UserRole, AcademicLevel } from '../types';
+import { Student, AttendanceRecord, UserRole, AcademicLevel, SchoolCycle } from '../types';
 import {
   CameraDevice,
   requestCameraStream,
@@ -59,6 +61,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = () => {
     deleteAttendanceRecord,
     sendEmailNotification,
     getGroupsForCollegeLevel,
+    schoolCycles,
   } = useApp();
 
   // Role permissions
@@ -183,6 +186,204 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = () => {
   }, [currentWeekMonday]);
 
   const activeDateIso = weekDays[selectedDayIndex]?.iso || todayIso;
+
+  // Ciclos Escolares del Colegio y Filtro de Ciclo
+  const collegeCycles = useMemo(() => {
+    return (schoolCycles || []).filter((c) => c.colegioId === activeCollege?.id);
+  }, [schoolCycles, activeCollege?.id]);
+
+  const activeCycle = useMemo(() => {
+    return collegeCycles.find((c) => c.activo) || collegeCycles[0] || null;
+  }, [collegeCycles]);
+
+  const [selectedCycleId, setSelectedCycleId] = useState<string>(() => activeCycle?.id || '');
+
+  useEffect(() => {
+    if (activeCycle && !selectedCycleId) {
+      setSelectedCycleId(activeCycle.id);
+    }
+  }, [activeCycle, selectedCycleId]);
+
+  // Modo de Visualización: 'semana' | 'mes' | 'meses'
+  const [viewScope, setViewScope] = useState<'semana' | 'mes' | 'meses'>('semana');
+
+  // Función para determinar los meses escolares oficiales pertenecientes a un ciclo escolar (ej. 2026-2027)
+  const getCycleMonthsList = (cycle?: SchoolCycle | null) => {
+    const monthNames = [
+      'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
+      'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'
+    ];
+
+    let startYear = 2026;
+    let endYear = 2027;
+    let startMonth0 = 7; // Agosto (mes de inicio estándar SEP)
+    let endMonth0 = 6;   // Julio (mes de fin estándar SEP)
+
+    // 1. Extraer los dos años a partir del nombre del ciclo escolar (ej. "Ciclo Escolar 2026-2027", "2025-2026", "2027–2028")
+    if (cycle?.nombre) {
+      const match = cycle.nombre.match(/(\d{4})\s*[-–/]\s*(\d{4})/);
+      if (match) {
+        startYear = parseInt(match[1], 10);
+        endYear = parseInt(match[2], 10);
+      } else {
+        const singleMatch = cycle.nombre.match(/(\d{4})/);
+        if (singleMatch) {
+          startYear = parseInt(singleMatch[1], 10);
+          endYear = startYear + 1;
+        }
+      }
+    } else if (cycle?.fechaInicioClases) {
+      const parsedYear = parseInt(cycle.fechaInicioClases.split('-')[0], 10);
+      if (!isNaN(parsedYear)) {
+        startYear = parsedYear;
+        const parsedEnd = cycle.fechaFinClases ? parseInt(cycle.fechaFinClases.split('-')[0], 10) : parsedYear + 1;
+        endYear = !isNaN(parsedEnd) && parsedEnd > parsedYear ? parsedEnd : parsedYear + 1;
+      }
+    }
+
+    // 2. Extraer meses específicos si las fechas están registradas
+    if (cycle?.fechaInicioClases) {
+      const parts = cycle.fechaInicioClases.split('-');
+      if (parts.length >= 2) {
+        const m = parseInt(parts[1], 10) - 1;
+        if (!isNaN(m) && m >= 0 && m <= 11) {
+          // Si el mes de inicio es entre agosto y octubre, tomarlo; de lo contrario agosto
+          startMonth0 = (m >= 6 && m <= 9) ? m : 7;
+        }
+      }
+    }
+    if (cycle?.fechaFinClases) {
+      const parts = cycle.fechaFinClases.split('-');
+      if (parts.length >= 2) {
+        const m = parseInt(parts[1], 10) - 1;
+        if (!isNaN(m) && m >= 0 && m <= 11) {
+          // Si el mes de fin es entre mayo y julio, tomarlo; de lo contrario julio
+          endMonth0 = (m >= 4 && m <= 7) ? m : 6;
+        }
+      }
+    }
+
+    // Garantizar que un ciclo escolar comprenda ambos años (ej. 2026 y 2027)
+    if (endYear <= startYear) {
+      endYear = startYear + 1;
+    }
+
+    const list: { clave: string; label: string; year: number; month0: number }[] = [];
+
+    // Meses del 1er año (Año de inicio, ej. Agosto a Diciembre 2026)
+    for (let m = startMonth0; m <= 11; m++) {
+      list.push({
+        clave: `${startYear}-${String(m + 1).padStart(2, '0')}`,
+        label: `${monthNames[m]} ${startYear}`,
+        year: startYear,
+        month0: m,
+      });
+    }
+
+    // Meses del 2do año (Año de conclusión, ej. Enero a Julio 2027)
+    for (let m = 0; m <= endMonth0; m++) {
+      list.push({
+        clave: `${endYear}-${String(m + 1).padStart(2, '0')}`,
+        label: `${monthNames[m]} ${endYear}`,
+        year: endYear,
+        month0: m,
+      });
+    }
+
+    return list;
+  };
+
+  // Meses del ciclo escolar seleccionado
+  const cycleMonths = useMemo(() => {
+    const selCycle = collegeCycles.find((c) => c.id === selectedCycleId) || activeCycle;
+    return getCycleMonthsList(selCycle);
+  }, [collegeCycles, selectedCycleId, activeCycle]);
+
+  const currentMonthClave = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`;
+  const [selectedMonthKey, setSelectedMonthKey] = useState<string>('');
+  const [selectedMonthsKeys, setSelectedMonthsKeys] = useState<string[]>([]);
+
+  // Sincronizar mes y meses seleccionados cuando cambia el ciclo escolar
+  const handleCycleChange = (newCycleId: string) => {
+    setSelectedCycleId(newCycleId);
+    const targetCycle = collegeCycles.find((c) => c.id === newCycleId);
+    const targetMonths = getCycleMonthsList(targetCycle);
+    if (targetMonths.length > 0) {
+      const matchCurrent = targetMonths.find((m) => m.clave === currentMonthClave);
+      setSelectedMonthKey(matchCurrent?.clave || targetMonths[0].clave);
+      setSelectedMonthsKeys(targetMonths.map((m) => m.clave));
+
+      if (targetCycle?.fechaInicioClases) {
+        const todayIsoStr = getLocalIsoDate(new Date());
+        if (
+          targetCycle.fechaFinClases &&
+          todayIsoStr >= targetCycle.fechaInicioClases &&
+          todayIsoStr <= targetCycle.fechaFinClases
+        ) {
+          setCurrentWeekMonday(getMonday(new Date()));
+        } else {
+          const parts = targetCycle.fechaInicioClases.split('-').map(Number);
+          const cycleStartDate = new Date(parts[0], (parts[1] || 8) - 1, parts[2] || 24);
+          setCurrentWeekMonday(getMonday(cycleStartDate));
+        }
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (cycleMonths.length > 0) {
+      const hasKeyInCycle = cycleMonths.some((m) => m.clave === selectedMonthKey);
+      if (!selectedMonthKey || !hasKeyInCycle) {
+        const matchingCurrent = cycleMonths.find((m) => m.clave === currentMonthClave);
+        setSelectedMonthKey(matchingCurrent?.clave || cycleMonths[0].clave);
+      }
+      const hasForeignKeys = selectedMonthsKeys.some((k) => !cycleMonths.some((m) => m.clave === k));
+      if (selectedMonthsKeys.length === 0 || hasForeignKeys) {
+        setSelectedMonthsKeys(cycleMonths.map((m) => m.clave));
+      }
+    }
+  }, [cycleMonths, selectedMonthKey, selectedMonthsKeys, currentMonthClave]);
+
+  // Registros de asistencia filtrados por ciclo escolar
+  const effectiveRecords = useMemo(() => {
+    const selCycle = collegeCycles.find((c) => c.id === selectedCycleId) || activeCycle;
+    const months = getCycleMonthsList(selCycle);
+    const minMonthClave = months[0]?.clave || '2026-08';
+    const maxMonthClave = months[months.length - 1]?.clave || '2027-07';
+    const minDateIso = `${minMonthClave}-01`;
+    const maxDateIso = `${maxMonthClave}-31`;
+
+    return attendanceRecords.filter((rec) => {
+      if (rec.colegioId !== activeCollege?.id) return false;
+      if (selectedCycleId) {
+        if (rec.cicloId) return rec.cicloId === selectedCycleId;
+        if (rec.fecha) {
+          return rec.fecha >= minDateIso && rec.fecha <= maxDateIso;
+        }
+      }
+      return true;
+    });
+  }, [attendanceRecords, activeCollege?.id, selectedCycleId, collegeCycles, activeCycle]);
+
+  // Días hábiles (Lunes a Viernes) para el mes seleccionado
+  const monthSchoolDays = useMemo(() => {
+    if (!selectedMonthKey) return [];
+    const [yStr, mStr] = selectedMonthKey.split('-');
+    const year = parseInt(yStr, 10);
+    const month = parseInt(mStr, 10) - 1;
+    const totalDays = new Date(year, month + 1, 0).getDate();
+    const days: { iso: string; dayNum: number; dayName: string }[] = [];
+    const dayNames = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+    for (let d = 1; d <= totalDays; d++) {
+      const date = new Date(year, month, d);
+      const dayOfWeek = date.getDay();
+      if (dayOfWeek >= 1 && dayOfWeek <= 5) {
+        const iso = `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        days.push({ iso, dayNum: d, dayName: dayNames[dayOfWeek] });
+      }
+    }
+    return days;
+  }, [selectedMonthKey]);
 
   // Tolerance Configuration (Configurable by Admin, Director, Coordinator, Supervisor, Prefecto)
   const [startTime, setStartTime] = useState<string>('08:00'); // Hora programada de clase/colegio (cuando es un solo nivel)
@@ -719,6 +920,150 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = () => {
   const safeCurrentPage = Math.min(currentPage, totalPages);
   const startIndex = (safeCurrentPage - 1) * itemsPerPage;
   const paginatedStudents = displayedStudents.slice(startIndex, startIndex + itemsPerPage);
+
+  // Estadísticas del mes por alumno
+  const monthStudentStats = useMemo(() => {
+    return displayedStudents.map((st) => {
+      let presentes = 0;
+      let retardos = 0;
+      let faltas = 0;
+      let justificados = 0;
+      const recordsByDay: Record<string, AttendanceRecord | undefined> = {};
+
+      monthSchoolDays.forEach((d) => {
+        const rec = effectiveRecords.find(
+          (r) =>
+            r.estudianteId === st.id &&
+            r.fecha === d.iso &&
+            (isTeacher && selectedMateria ? r.materiaNombre === selectedMateria : true)
+        );
+        recordsByDay[d.iso] = rec;
+        if (rec) {
+          if (rec.estado === 'presente') presentes++;
+          else if (rec.estado === 'retardo') retardos++;
+          else if (rec.estado === 'falta') faltas++;
+          else if (rec.estado === 'justificado') justificados++;
+        }
+      });
+
+      const totalRegistrados = presentes + retardos + faltas + justificados;
+      const pct =
+        totalRegistrados > 0
+          ? Math.round(((presentes + retardos + justificados) / totalRegistrados) * 100)
+          : 100;
+
+      return {
+        student: st,
+        presentes,
+        retardos,
+        faltas,
+        justificados,
+        totalRegistrados,
+        pct,
+        recordsByDay,
+      };
+    });
+  }, [displayedStudents, monthSchoolDays, effectiveRecords, isTeacher, selectedMateria]);
+
+  // Estadísticas comparativas multi-mes por alumno
+  const multiMonthStudentStats = useMemo(() => {
+    return displayedStudents.map((st) => {
+      let totalP = 0;
+      let totalR = 0;
+      let totalF = 0;
+      let totalJ = 0;
+      const monthPcts: Record<string, { pct: number; count: number; total: number }> = {};
+
+      selectedMonthsKeys.forEach((mClave) => {
+        let mP = 0;
+        let mR = 0;
+        let mF = 0;
+        let mJ = 0;
+        effectiveRecords.forEach((r) => {
+          if (
+            r.estudianteId === st.id &&
+            r.fecha.startsWith(mClave) &&
+            (!isTeacher || !selectedMateria || r.materiaNombre === selectedMateria)
+          ) {
+            if (r.estado === 'presente') mP++;
+            else if (r.estado === 'retardo') mR++;
+            else if (r.estado === 'falta') mF++;
+            else if (r.estado === 'justificado') mJ++;
+          }
+        });
+        const mTotal = mP + mR + mF + mJ;
+        const mPct = mTotal > 0 ? Math.round(((mP + mR + mJ) / mTotal) * 100) : 100;
+        monthPcts[mClave] = { pct: mPct, count: mP + mR + mJ, total: mTotal };
+        totalP += mP;
+        totalR += mR;
+        totalF += mF;
+        totalJ += mJ;
+      });
+
+      const grandTotal = totalP + totalR + totalF + totalJ;
+      const globalPct =
+        grandTotal > 0 ? Math.round(((totalP + totalR + totalJ) / grandTotal) * 100) : 100;
+
+      return {
+        student: st,
+        monthPcts,
+        totalP,
+        totalR,
+        totalF,
+        totalJ,
+        grandTotal,
+        globalPct,
+      };
+    });
+  }, [displayedStudents, selectedMonthsKeys, effectiveRecords, isTeacher, selectedMateria]);
+
+  // Exportar Mes a Excel
+  const exportMonthToExcel = () => {
+    const selM = cycleMonths.find((m) => m.clave === selectedMonthKey);
+    const data = monthStudentStats.map((row, idx) => ({
+      '#': idx + 1,
+      'Matrícula': row.student.matricula,
+      'Alumno': `${row.student.nombre} ${row.student.apellidos}`,
+      'Nivel': row.student.nivel || 'N/A',
+      'Grado': row.student.grado,
+      'Grupo': row.student.grupo,
+      'Presentes': row.presentes,
+      'Retardos': row.retardos,
+      'Faltas': row.faltas,
+      'Justificados': row.justificados,
+      'Total Registros': row.totalRegistrados,
+      '% Asistencia': `${row.pct}%`,
+    }));
+    const ws = XLSX.utils.json_to_sheet(data);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Asistencia_Mes');
+    XLSX.writeFile(wb, `Asistencia_${selM?.label.replace(/\s+/g, '_') || selectedMonthKey}.xlsx`);
+  };
+
+  // Exportar Multi-Mes a Excel
+  const exportMonthsToExcel = () => {
+    const data = multiMonthStudentStats.map((row, idx) => {
+      const item: Record<string, any> = {
+        '#': idx + 1,
+        'Matrícula': row.student.matricula,
+        'Alumno': `${row.student.nombre} ${row.student.apellidos}`,
+        'Grado y Grupo': `${row.student.grado} "${row.student.grupo}"`,
+      };
+      selectedMonthsKeys.forEach((mClave) => {
+        const mObj = cycleMonths.find((m) => m.clave === mClave);
+        item[mObj?.label || mClave] = `${row.monthPcts[mClave]?.pct ?? 100}%`;
+      });
+      item['Total Faltas'] = row.totalF;
+      item['Total Retardos'] = row.totalR;
+      item['Total Justificados'] = row.totalJ;
+      item['% Asistencia Global'] = `${row.globalPct}%`;
+      return item;
+    });
+    const ws = XLSX.utils.json_to_sheet(data);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Asistencia_Acumulada');
+    XLSX.writeFile(wb, `Asistencia_Meses_${(activeCollege.nombre || 'Colegio').replace(/\s+/g, '_')}.xlsx`);
+  };
 
   // Sound generator
   const playBeep = (type: 'success' | 'retardo' | 'error') => {
@@ -1615,9 +1960,9 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = () => {
     setManualCodeInput('');
   };
 
-  // Helper to get status pill for a student on a given date
+  // Helper to get status pill for a student on a given date (filtrado por ciclo escolar)
   const getRecordForDay = (studentId: string, dateIso: string) => {
-    return attendanceRecords.find(
+    return effectiveRecords.find(
       (a) =>
         a.colegioId === activeCollege.id &&
         a.estudianteId === studentId &&
@@ -1669,57 +2014,547 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = () => {
         </div>
       </div>
 
-      {/* Action Controls Bar (Below Header) */}
-      <div className="flex flex-wrap items-center justify-end gap-2.5">
-        {canConfigureTolerance && (
-          <button
-            onClick={() => setIsToleranceConfigOpen(!isToleranceConfigOpen)}
-            className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold bg-white hover:bg-slate-50 text-slate-800 transition-colors border border-slate-200 shadow-2xs cursor-pointer"
-            title="Configurar minutos de tolerancia y horas de entrada por nivel educativo"
-          >
-            <Settings className="w-4 h-4" style={{ color: primaryColor }} />
-            <span>
-              Tolerancia y Entradas ({toleranceMinutes} min
-              {isMultiLevelCollege ? ' · Multinivel' : ` · ${startTime} hrs`})
-            </span>
-          </button>
+      {/* ============================================================== */}
+      {/* 2. PANEL DE FILTROS Y CONTROLES (DIRECTO DEBAJO DEL ENCABEZADO) */}
+      {/* ============================================================== */}
+      <div className="bg-white p-4 sm:p-5 rounded-3xl border border-slate-200 shadow-xs space-y-4">
+        {/* Fila 1: Ciclo Escolar, Selector de Vista (Semana / Mes / Meses) y Acciones */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+          <div className="flex flex-wrap items-center gap-3">
+            {/* Selector de Ciclo Escolar */}
+            <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 px-3.5 py-2 rounded-xl shadow-2xs">
+              <Calendar className="w-4 h-4 text-amber-600 shrink-0" />
+              <span className="text-xs font-bold text-slate-700">Ciclo Escolar:</span>
+              <select
+                value={selectedCycleId}
+                onChange={(e) => handleCycleChange(e.target.value)}
+                className="text-xs font-extrabold text-slate-900 bg-transparent focus:outline-none cursor-pointer"
+              >
+                {collegeCycles.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.nombre} {c.activo ? '⭐ (Activo)' : '(Histórico)'}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Selector de Vista: Por Semana | Por Mes | Por Meses (Acumulado) */}
+            <div className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-100 p-1">
+              <button
+                type="button"
+                onClick={() => setViewScope('semana')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                  viewScope === 'semana'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Calendar className="w-3.5 h-3.5" />
+                <span>Por Semana</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewScope('mes')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                  viewScope === 'mes'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Clock className="w-3.5 h-3.5" />
+                <span>Por Mes</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewScope('meses')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                  viewScope === 'meses'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>Por Meses</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Action Controls Bar (Below Header) */}
+          <div className="flex flex-wrap items-center gap-2">
+            {canConfigureTolerance && (
+              <button
+                onClick={() => setIsToleranceConfigOpen(!isToleranceConfigOpen)}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-slate-50 hover:bg-slate-100 text-slate-800 transition-colors border border-slate-200 shadow-2xs cursor-pointer"
+                title="Configurar minutos de tolerancia y horas de entrada por nivel educativo"
+              >
+                <Settings className="w-3.5 h-3.5" style={{ color: primaryColor }} />
+                <span>Tolerancia ({toleranceMinutes} min)</span>
+              </button>
+            )}
+
+            {canStartTotem && (
+              <button
+                onClick={() => {
+                  setIsTotemActive(true);
+                  setIsScannerOpen(true);
+                  startCamera(undefined, undefined, false);
+                }}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-slate-800 bg-slate-50 hover:bg-slate-100 border border-slate-200 shadow-2xs transition-all active:scale-98 cursor-pointer"
+                title="Iniciar Kiosco para checador de entrada general en puerta principal"
+              >
+                <Building2 className="w-3.5 h-3.5" style={{ color: primaryColor }} />
+                <span>Modo Tótem</span>
+              </button>
+            )}
+
+            <button
+              onClick={() => {
+                const next = !isScannerOpen;
+                setIsScannerOpen(next);
+                if (next) {
+                  startCamera(undefined, undefined, false);
+                } else {
+                  stopCamera();
+                }
+              }}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold shadow-sm transition-all active:scale-98 cursor-pointer"
+              style={
+                isScannerOpen
+                  ? { backgroundColor: '#DC2626', color: '#FFFFFF' }
+                  : { backgroundColor: goldColor, color: primaryColor }
+              }
+            >
+              <QrCode className="w-3.5 h-3.5" />
+              <span>{isScannerOpen ? 'Cerrar Escáner' : 'Tomar Asistencia QR'}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Fila 2: Filtros de Clase (Nivel, Grado, Grupo, Materia) y Estadísticas Rápidas */}
+        <div className="flex flex-wrap items-center justify-between gap-4 pb-3 border-b border-slate-100">
+          <div className="flex flex-wrap items-center gap-3">
+            {/* Filtro por Nivel */}
+            <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5">
+              <span className="text-xs font-semibold text-slate-600">Nivel:</span>
+              <select
+                value={selectedNivel}
+                onChange={(e) => {
+                  const nextNivel = e.target.value;
+                  setSelectedNivel(nextNivel);
+                  setSelectedGrado('todos');
+                  setSelectedGrupo('todos');
+                  if (isTeacher) {
+                    const firstForLvl = allowedGroupsForCurrentUser.find(
+                      (g) => nextNivel === 'todos' || g.nivel === nextNivel
+                    );
+                    if (firstForLvl) {
+                      setSelectedGrado(firstForLvl.grado);
+                      setSelectedGrupo(firstForLvl.grupo);
+                    }
+                  }
+                }}
+                className="text-xs font-bold text-slate-900 bg-transparent focus:outline-hidden cursor-pointer"
+              >
+                {!isTeacher && (
+                  <option value="todos">Todos los Niveles</option>
+                )}
+                {registeredLevelsInCollege.map((lvl) => (
+                  <option key={lvl} value={lvl}>
+                    {lvl}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Filtro por Grado */}
+            <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5">
+              <span className="text-xs font-semibold text-slate-600">Grado:</span>
+              <select
+                value={selectedGrado}
+                onChange={(e) => {
+                  const nextGrade = e.target.value;
+                  setSelectedGrado(nextGrade);
+                  if (nextGrade === 'todos') {
+                    setSelectedGrupo('todos');
+                  } else if (isTeacher) {
+                    const firstGrpForGrade = allowedGroupsForCurrentUser.find(
+                      (g) => g.grado === nextGrade
+                    );
+                    if (firstGrpForGrade) {
+                      setSelectedGrupo(firstGrpForGrade.grupo);
+                    }
+                  }
+                }}
+                className="text-xs font-bold text-slate-900 bg-transparent focus:outline-hidden cursor-pointer"
+              >
+                {!isTeacher && <option value="todos">Todos los Grados</option>}
+                {availableGrados.map((g) => (
+                  <option key={g} value={g}>
+                    Grado {g}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Filtro por Grupo */}
+            <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5">
+              <span className="text-xs font-semibold text-slate-600">Grupo:</span>
+              <select
+                value={selectedGrupo}
+                onChange={(e) => setSelectedGrupo(e.target.value)}
+                className="text-xs font-bold text-slate-900 bg-transparent focus:outline-hidden cursor-pointer"
+              >
+                {!isTeacher && <option value="todos">Todos los Grupos</option>}
+                {availableGrupos.map((grp) => (
+                  <option key={grp} value={grp}>
+                    Grupo "{grp}"
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {isTeacher && (
+              <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5">
+                <span className="text-xs font-semibold text-slate-600">Materia:</span>
+                <select
+                  value={selectedMateria}
+                  onChange={(e) => setSelectedMateria(e.target.value)}
+                  className="text-xs font-bold text-slate-900 bg-transparent focus:outline-hidden max-w-[220px] cursor-pointer"
+                >
+                  {(defaultTeacher?.materias && defaultTeacher.materias.length > 0
+                    ? defaultTeacher.materias
+                    : collegeSubjects.map((s) => s.nombre)
+                  ).map((matName) => (
+                    <option key={matName} value={matName}>
+                      {matName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+
+          {/* Quick Metrics for the active day */}
+          <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold">
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+              <span>
+                {presentCount} / {totalStudentsInClass} Asistieron ({attendanceRate}%)
+              </span>
+            </div>
+
+            {retardoCount > 0 && (
+              <div className="px-2.5 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-bold">
+                {retardoCount} Retardo{retardoCount > 1 ? 's' : ''}
+              </div>
+            )}
+
+            <button
+              onClick={handleMarkAllPresent}
+              className="text-xs font-bold px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl border border-slate-200 transition-colors cursor-pointer"
+              title="Registrar asistencia manual en bloque para los alumnos sin registro hoy (se asigna P, R o F automático según la hora actual)"
+            >
+              + Registrar Asistencia del Grupo (Según Hora)
+            </button>
+          </div>
+        </div>
+
+        {/* Fila 3: Vistas Dinámicas (Por Semana / Por Mes / Por Meses) */}
+        {viewScope === 'semana' && (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            {/* Week Selector Arrow controls */}
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => {
+                  const prev = new Date(currentWeekMonday);
+                  prev.setDate(prev.getDate() - 7);
+                  setCurrentWeekMonday(prev);
+                }}
+                className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-600 transition-colors cursor-pointer"
+                title="Semana anterior"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+
+              <span className="text-xs md:text-sm font-bold text-slate-800">
+                Semana del {weekDays[0]?.date.toLocaleDateString('es-MX', { day: 'numeric', month: 'short' })} al{' '}
+                {weekDays[4]?.date.toLocaleDateString('es-MX', { day: 'numeric', month: 'short', year: 'numeric' })}
+              </span>
+
+              <button
+                onClick={() => {
+                  const next = new Date(currentWeekMonday);
+                  next.setDate(next.getDate() + 7);
+                  const nextMondayIso = getLocalIsoDate(next);
+                  const todayNowIso = getLocalIsoDate(new Date());
+                  if (nextMondayIso > todayNowIso) {
+                    playBeep('error');
+                    showTempBanner(
+                      '🚫 No puedes avanzar a la próxima semana para tomar asistencia. Solo se permite tomar asistencia de la fecha del día actual.'
+                    );
+                    return;
+                  }
+                  setCurrentWeekMonday(next);
+                }}
+                className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-600 transition-colors cursor-pointer"
+                title="Semana siguiente (no permite avanzar a semanas futuras)"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+
+              <button
+                onClick={() => {
+                  setCurrentWeekMonday(getMonday(new Date()));
+                  const todayDay = new Date().getDay();
+                  setSelectedDayIndex(todayDay >= 1 && todayDay <= 5 ? todayDay - 1 : 0);
+                }}
+                className="text-[11px] font-semibold text-slate-500 hover:text-slate-900 px-2 py-1 bg-slate-100 rounded-md cursor-pointer"
+              >
+                Hoy
+              </button>
+            </div>
+
+            {/* Search & Page Size selector */}
+            <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto justify-end">
+              <div className="flex items-center gap-1.5 text-xs">
+                <span className="text-slate-500 font-semibold">Mostrar:</span>
+                <div className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-50 p-0.5 shadow-2xs">
+                  {[10, 30, 50].map((size) => (
+                    <button
+                      key={size}
+                      type="button"
+                      onClick={() => setItemsPerPage(size)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                        itemsPerPage === size
+                          ? 'text-white shadow-2xs'
+                          : 'text-slate-600 hover:bg-slate-200/70'
+                      }`}
+                      style={
+                        itemsPerPage === size ? { backgroundColor: primaryColor } : undefined
+                      }
+                    >
+                      {size}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="relative max-w-xs w-full sm:w-auto">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={studentSearch}
+                  onChange={(e) => setStudentSearch(e.target.value)}
+                  placeholder="Buscar alumno por nombre o matrícula..."
+                  className="w-full sm:w-64 pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden focus:ring-1 focus:ring-teal-500"
+                />
+              </div>
+            </div>
+          </div>
         )}
 
-        {canStartTotem && (
-          <button
-            onClick={() => {
-              setIsTotemActive(true);
-              setIsScannerOpen(true);
-              startCamera(undefined, undefined, false);
-            }}
-            className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl text-xs font-bold text-slate-800 bg-white hover:bg-slate-50 border border-slate-200 shadow-2xs transition-all active:scale-98 cursor-pointer"
-            title="Iniciar Kiosco para checador de entrada general en puerta principal"
-          >
-            <Building2 className="w-4 h-4" style={{ color: primaryColor }} />
-            <span>Iniciar Modo Tótem (Entrada General)</span>
-          </button>
+        {viewScope === 'mes' && (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            {/* Selector de Mes con Flechas Anterior y Siguiente */}
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const idx = cycleMonths.findIndex((m) => m.clave === selectedMonthKey);
+                  if (idx > 0) setSelectedMonthKey(cycleMonths[idx - 1].clave);
+                }}
+                disabled={cycleMonths.findIndex((m) => m.clave === selectedMonthKey) <= 0}
+                className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-600 disabled:opacity-40 disabled:pointer-events-none cursor-pointer"
+                title="Mes anterior"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+
+              <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-xl shadow-2xs">
+                <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+                <span className="text-xs font-bold text-slate-700">Mes:</span>
+                <select
+                  value={selectedMonthKey}
+                  onChange={(e) => setSelectedMonthKey(e.target.value)}
+                  className="text-xs font-extrabold text-slate-900 bg-transparent focus:outline-none cursor-pointer"
+                >
+                  {cycleMonths.map((m) => (
+                    <option key={m.clave} value={m.clave}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const idx = cycleMonths.findIndex((m) => m.clave === selectedMonthKey);
+                  if (idx < cycleMonths.length - 1) setSelectedMonthKey(cycleMonths[idx + 1].clave);
+                }}
+                disabled={cycleMonths.findIndex((m) => m.clave === selectedMonthKey) >= cycleMonths.length - 1}
+                className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-600 disabled:opacity-40 disabled:pointer-events-none cursor-pointer"
+                title="Mes siguiente"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={exportMonthToExcel}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-50 text-emerald-800 border border-emerald-300 hover:bg-emerald-100 transition-colors shadow-2xs cursor-pointer ml-1"
+                title="Exportar reporte de asistencia mensual a Excel"
+              >
+                <Download className="w-3.5 h-3.5 text-emerald-700" />
+                <span>Exportar Mes (.xlsx)</span>
+              </button>
+            </div>
+
+            {/* Search & Page Size selector */}
+            <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto justify-end">
+              <div className="flex items-center gap-1.5 text-xs">
+                <span className="text-slate-500 font-semibold">Mostrar:</span>
+                <div className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-50 p-0.5 shadow-2xs">
+                  {[10, 30, 50].map((size) => (
+                    <button
+                      key={size}
+                      type="button"
+                      onClick={() => setItemsPerPage(size)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                        itemsPerPage === size
+                          ? 'text-white shadow-2xs'
+                          : 'text-slate-600 hover:bg-slate-200/70'
+                      }`}
+                      style={
+                        itemsPerPage === size ? { backgroundColor: primaryColor } : undefined
+                      }
+                    >
+                      {size}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="relative max-w-xs w-full sm:w-auto">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={studentSearch}
+                  onChange={(e) => setStudentSearch(e.target.value)}
+                  placeholder="Buscar alumno por nombre o matrícula..."
+                  className="w-full sm:w-64 pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden focus:ring-1 focus:ring-teal-500"
+                />
+              </div>
+            </div>
+          </div>
         )}
 
-        <button
-          onClick={() => {
-            const next = !isScannerOpen;
-            setIsScannerOpen(next);
-            if (next) {
-              startCamera(undefined, undefined, false);
-            } else {
-              stopCamera();
-            }
-          }}
-          className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs md:text-sm font-bold shadow-sm transition-all active:scale-98 cursor-pointer"
-          style={
-            isScannerOpen
-              ? { backgroundColor: '#DC2626', color: '#FFFFFF' }
-              : { backgroundColor: goldColor, color: primaryColor }
-          }
-        >
-          <QrCode className="w-4 h-4" />
-          <span>{isScannerOpen ? 'Cerrar Escáner' : 'Tomar Asistencia QR'}</span>
-        </button>
+        {viewScope === 'meses' && (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                  <FileSpreadsheet className="w-4 h-4 text-amber-600" />
+                  <span>Meses a incluir:</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedMonthsKeys(cycleMonths.map((m) => m.clave))}
+                  className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer border border-slate-200"
+                >
+                  Todo el Ciclo ({cycleMonths.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedMonthsKeys(cycleMonths.slice(0, Math.ceil(cycleMonths.length / 2)).map((m) => m.clave))}
+                  className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer border border-slate-200"
+                >
+                  1er Semestre
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedMonthsKeys(cycleMonths.slice(Math.ceil(cycleMonths.length / 2)).map((m) => m.clave))}
+                  className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer border border-slate-200"
+                >
+                  2do Semestre
+                </button>
+                <button
+                  type="button"
+                  onClick={exportMonthsToExcel}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-[11px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-300 hover:bg-emerald-100 shadow-2xs cursor-pointer ml-1"
+                >
+                  <Download className="w-3.5 h-3.5 text-emerald-700" />
+                  <span>Exportar Acumulado (.xlsx)</span>
+                </button>
+              </div>
+
+              {/* Search & Page Size selector */}
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex items-center gap-1.5 text-xs">
+                  <span className="text-slate-500 font-semibold">Mostrar:</span>
+                  <div className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-50 p-0.5 shadow-2xs">
+                    {[10, 30, 50].map((size) => (
+                      <button
+                        key={size}
+                        type="button"
+                        onClick={() => setItemsPerPage(size)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                          itemsPerPage === size
+                            ? 'text-white shadow-2xs'
+                            : 'text-slate-600 hover:bg-slate-200/70'
+                        }`}
+                        style={
+                          itemsPerPage === size ? { backgroundColor: primaryColor } : undefined
+                        }
+                      >
+                        {size}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="relative max-w-xs">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={studentSearch}
+                    onChange={(e) => setStudentSearch(e.target.value)}
+                    placeholder="Buscar alumno..."
+                    className="w-48 pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Píldoras de meses activas */}
+            <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
+              {cycleMonths.map((m) => {
+                const isSelected = selectedMonthsKeys.includes(m.clave);
+                return (
+                  <button
+                    key={m.clave}
+                    type="button"
+                    onClick={() => {
+                      setSelectedMonthsKeys((prev) =>
+                        prev.includes(m.clave)
+                          ? prev.filter((k) => k !== m.clave)
+                          : [...prev, m.clave]
+                      );
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer border ${
+                      isSelected
+                        ? 'bg-amber-50 border-amber-300 text-amber-900 shadow-2xs'
+                        : 'bg-white border-slate-200 text-slate-400 hover:text-slate-600'
+                    }`}
+                  >
+                    {isSelected ? '✓ ' : '+ '}
+                    {m.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* ============================================================== */}
@@ -2747,231 +3582,6 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = () => {
         </div>
       )}
 
-      {/* ============================================================== */}
-      {/* 5. CLASS CONFIGURATION & WEEKLY DAY SELECTOR                  */}
-      {/* ============================================================== */}
-      <div className="bg-white p-4 rounded-3xl border border-slate-200 shadow-xs space-y-4">
-        {/* Row 1: Class Filters (Nivel, Grado y Grupo) + Quick Stats */}
-        <div className="flex flex-wrap items-center justify-between gap-4 pb-3 border-b border-slate-100">
-          <div className="flex flex-wrap items-center gap-3">
-            {/* Filtro por Nivel */}
-            <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5">
-              <span className="text-xs font-semibold text-slate-600">Nivel:</span>
-              <select
-                value={selectedNivel}
-                onChange={(e) => {
-                  const nextNivel = e.target.value;
-                  setSelectedNivel(nextNivel);
-                  setSelectedGrado('todos');
-                  setSelectedGrupo('todos');
-                  if (isTeacher) {
-                    const firstForLvl = allowedGroupsForCurrentUser.find(
-                      (g) => nextNivel === 'todos' || g.nivel === nextNivel
-                    );
-                    if (firstForLvl) {
-                      setSelectedGrado(firstForLvl.grado);
-                      setSelectedGrupo(firstForLvl.grupo);
-                    }
-                  }
-                }}
-                className="text-xs font-bold text-slate-900 bg-transparent focus:outline-hidden cursor-pointer"
-              >
-                {!isTeacher && (
-                  <option value="todos">Todos los Niveles</option>
-                )}
-                {registeredLevelsInCollege.map((lvl) => (
-                  <option key={lvl} value={lvl}>
-                    {lvl}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* Filtro por Grado */}
-            <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5">
-              <span className="text-xs font-semibold text-slate-600">Grado:</span>
-              <select
-                value={selectedGrado}
-                onChange={(e) => {
-                  const nextGrade = e.target.value;
-                  setSelectedGrado(nextGrade);
-                  if (nextGrade === 'todos') {
-                    setSelectedGrupo('todos');
-                  } else if (isTeacher) {
-                    const firstGrpForGrade = allowedGroupsForCurrentUser.find(
-                      (g) => g.grado === nextGrade
-                    );
-                    if (firstGrpForGrade) {
-                      setSelectedGrupo(firstGrpForGrade.grupo);
-                    }
-                  }
-                }}
-                className="text-xs font-bold text-slate-900 bg-transparent focus:outline-hidden cursor-pointer"
-              >
-                {!isTeacher && <option value="todos">Todos los Grados</option>}
-                {availableGrados.map((g) => (
-                  <option key={g} value={g}>
-                    Grado {g}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* Filtro por Grupo */}
-            <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5">
-              <span className="text-xs font-semibold text-slate-600">Grupo:</span>
-              <select
-                value={selectedGrupo}
-                onChange={(e) => setSelectedGrupo(e.target.value)}
-                className="text-xs font-bold text-slate-900 bg-transparent focus:outline-hidden cursor-pointer"
-              >
-                {!isTeacher && <option value="todos">Todos los Grupos</option>}
-                {availableGrupos.map((grp) => (
-                  <option key={grp} value={grp}>
-                    Grupo "{grp}"
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {isTeacher && (
-              <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5">
-                <span className="text-xs font-semibold text-slate-600">Materia:</span>
-                <select
-                  value={selectedMateria}
-                  onChange={(e) => setSelectedMateria(e.target.value)}
-                  className="text-xs font-bold text-slate-900 bg-transparent focus:outline-hidden max-w-[220px] cursor-pointer"
-                >
-                  {(defaultTeacher?.materias && defaultTeacher.materias.length > 0
-                    ? defaultTeacher.materias
-                    : collegeSubjects.map((s) => s.nombre)
-                  ).map((matName) => (
-                    <option key={matName} value={matName}>
-                      {matName}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-          </div>
-
-          {/* Quick Metrics for the active day */}
-          <div className="flex items-center gap-2">
-            <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold">
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-              <span>
-                {presentCount} / {totalStudentsInClass} Asistieron ({attendanceRate}%)
-              </span>
-            </div>
-
-            {retardoCount > 0 && (
-              <div className="px-2.5 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-bold">
-                {retardoCount} Retardo{retardoCount > 1 ? 's' : ''}
-              </div>
-            )}
-
-            <button
-              onClick={handleMarkAllPresent}
-              className="text-xs font-bold px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl border border-slate-200 transition-colors cursor-pointer"
-              title="Registrar asistencia manual en bloque para los alumnos sin registro hoy (se asigna P, R o F automático según la hora actual)"
-            >
-              + Registrar Asistencia del Grupo (Según Hora)
-            </button>
-          </div>
-        </div>
-
-        {/* Row 2: Week Navigator & 5 Day Buttons (Lunes a Viernes) */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          {/* Week Selector Arrow controls */}
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => {
-                const prev = new Date(currentWeekMonday);
-                prev.setDate(prev.getDate() - 7);
-                setCurrentWeekMonday(prev);
-              }}
-              className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-600 transition-colors"
-              title="Semana anterior"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-
-            <span className="text-xs md:text-sm font-bold text-slate-800">
-              Semana del {weekDays[0]?.date.toLocaleDateString('es-MX', { day: 'numeric', month: 'short' })} al{' '}
-              {weekDays[4]?.date.toLocaleDateString('es-MX', { day: 'numeric', month: 'short', year: 'numeric' })}
-            </span>
-
-            <button
-              onClick={() => {
-                const next = new Date(currentWeekMonday);
-                next.setDate(next.getDate() + 7);
-                const nextMondayIso = getLocalIsoDate(next);
-                const todayNowIso = getLocalIsoDate(new Date());
-                if (nextMondayIso > todayNowIso) {
-                  playBeep('error');
-                  showTempBanner(
-                    '🚫 No puedes avanzar a la próxima semana para tomar asistencia. Solo se permite tomar asistencia de la fecha del día actual.'
-                  );
-                  return;
-                }
-                setCurrentWeekMonday(next);
-              }}
-              className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-600 transition-colors cursor-pointer"
-              title="Semana siguiente (no permite avanzar a semanas futuras)"
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
-
-            <button
-              onClick={() => {
-                setCurrentWeekMonday(getMonday(new Date()));
-                const todayDay = new Date().getDay();
-                setSelectedDayIndex(todayDay >= 1 && todayDay <= 5 ? todayDay - 1 : 0);
-              }}
-              className="text-[11px] font-semibold text-slate-500 hover:text-slate-900 px-2 py-1 bg-slate-100 rounded-md"
-            >
-              Hoy
-            </button>
-          </div>
-
-          {/* Search & Page Size selector */}
-          <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto justify-end">
-            <div className="flex items-center gap-1.5 text-xs">
-              <span className="text-slate-500 font-semibold">Mostrar:</span>
-              <div className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-50 p-0.5 shadow-2xs">
-                {[10, 30, 50].map((size) => (
-                  <button
-                    key={size}
-                    type="button"
-                    onClick={() => setItemsPerPage(size)}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
-                      itemsPerPage === size
-                        ? 'text-white shadow-2xs'
-                        : 'text-slate-600 hover:bg-slate-200/70'
-                    }`}
-                    style={
-                      itemsPerPage === size ? { backgroundColor: primaryColor } : undefined
-                    }
-                  >
-                    {size}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="relative max-w-xs w-full sm:w-auto">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={studentSearch}
-                onChange={(e) => setStudentSearch(e.target.value)}
-                placeholder="Buscar alumno por nombre o matrícula..."
-                className="w-full sm:w-64 pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden focus:ring-1 focus:ring-teal-500"
-              />
-            </div>
-          </div>
-        </div>
-      </div>
 
       {/* ============================================================== */}
       {/* 6. WEEKLY ATTENDANCE SHEET TABLE                               */}
@@ -3009,231 +3619,452 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = () => {
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="bg-slate-100/80 text-slate-700 text-xs font-bold border-b border-slate-200">
-                <th className="py-3.5 px-4 w-12 text-center">#</th>
-                <th className="py-3.5 px-4 min-w-[240px]">Alumno / Matrícula</th>
-                <th className="py-3.5 px-2 text-center w-20">Grupo</th>
+          {viewScope === 'semana' && (
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="bg-slate-100/80 text-slate-700 text-xs font-bold border-b border-slate-200">
+                  <th className="py-3.5 px-4 w-12 text-center">#</th>
+                  <th className="py-3.5 px-4 min-w-[240px]">Alumno / Matrícula</th>
+                  <th className="py-3.5 px-2 text-center w-20">Grupo</th>
 
-                {/* 5 Days of the Week Columns */}
-                {weekDays.map((day, idx) => (
-                  <th
-                    key={day.iso}
-                    onClick={() => {
-                      if (day.isFuture) {
-                        playBeep('error');
-                        showTempBanner(
-                          `🚫 No se puede seleccionar ni tomar asistencia de una fecha futura (${day.label}). Solo puedes tomar asistencia del día actual.`
-                        );
-                        return;
-                      }
-                      setSelectedDayIndex(idx);
-                    }}
-                    className={`py-3 px-3 text-center min-w-[100px] transition-colors ${
-                      day.isFuture
-                        ? 'opacity-50 cursor-not-allowed bg-slate-100/50 text-slate-400'
-                        : selectedDayIndex === idx
-                        ? 'bg-teal-50 text-teal-900 border-b-2 border-teal-600 cursor-pointer'
-                        : 'hover:bg-slate-200/60 cursor-pointer'
-                    }`}
-                  >
-                    <div className="font-bold">{day.name}</div>
-                    <div className="text-[10px] font-normal text-slate-500">
-                      {day.date.toLocaleDateString('es-MX', { day: 'numeric', month: 'short' })}
-                      {day.isToday && (
-                        <span className="ml-1 text-[9px] bg-teal-600 text-white font-extrabold px-1 rounded">
-                          HOY
-                        </span>
-                      )}
-                      {day.isPast && (
-                        <span className="ml-1 text-[9px] bg-red-100 text-red-700 font-bold px-1 rounded">
-                          Pasado [F]
-                        </span>
-                      )}
-                      {day.isFuture && (
-                        <span className="ml-1 text-[9px] bg-slate-200 text-slate-600 font-bold px-1 rounded">
-                          Bloqueado
-                        </span>
-                      )}
-                    </div>
-                  </th>
-                ))}
-
-                <th className="py-3.5 px-4 text-center w-28">Acciones</th>
-              </tr>
-            </thead>
-
-            <tbody className="divide-y divide-slate-100 text-xs">
-              {paginatedStudents.length === 0 ? (
-                <tr>
-                  <td colSpan={9} className="py-12 text-center text-slate-400">
-                    No se encontraron alumnos para{' '}
-                    {selectedGrado === 'todos' && selectedGrupo === 'todos'
-                      ? 'los grupos seleccionados'
-                      : `${selectedGrado === 'todos' ? 'Todos los grados' : selectedGrado} "${
-                          selectedGrupo === 'todos' ? 'Todos' : selectedGrupo
-                        }"`}
-                    .
-                  </td>
-                </tr>
-              ) : (
-                paginatedStudents.map((st, index) => {
-                  const isHighlighted = highlightedStudentId === st.id;
-                  const globalIndex = startIndex + index + 1;
-
-                  return (
-                    <tr
-                      key={st.id}
-                      ref={(el) => {
-                        studentRowRefs.current[st.id] = el;
+                  {/* 5 Days of the Week Columns */}
+                  {weekDays.map((day, idx) => (
+                    <th
+                      key={day.iso}
+                      onClick={() => {
+                        if (day.isFuture) {
+                          playBeep('error');
+                          showTempBanner(
+                            `🚫 No se puede seleccionar ni tomar asistencia de una fecha futura (${day.label}). Solo puedes tomar asistencia del día actual.`
+                          );
+                          return;
+                        }
+                        setSelectedDayIndex(idx);
                       }}
-                      className={`transition-all duration-300 ${
-                        isHighlighted
-                          ? 'bg-emerald-100/90 ring-2 ring-emerald-500 ring-inset font-semibold'
-                          : index % 2 === 0
-                          ? 'bg-white hover:bg-slate-50/80'
-                          : 'bg-slate-50/40 hover:bg-slate-100/60'
+                      className={`py-3 px-3 text-center min-w-[100px] transition-colors ${
+                        day.isFuture
+                          ? 'opacity-50 cursor-not-allowed bg-slate-100/50 text-slate-400'
+                          : selectedDayIndex === idx
+                          ? 'bg-teal-50 text-teal-900 border-b-2 border-teal-600 cursor-pointer'
+                          : 'hover:bg-slate-200/60 cursor-pointer'
                       }`}
                     >
-                      <td className="py-3 px-4 text-center text-slate-400 font-mono text-[11px]">
-                        {globalIndex}
-                      </td>
+                      <div className="font-bold">{day.name}</div>
+                      <div className="text-[10px] font-normal text-slate-500">
+                        {day.date.toLocaleDateString('es-MX', { day: 'numeric', month: 'short' })}
+                        {day.isToday && (
+                          <span className="ml-1 text-[9px] bg-teal-600 text-white font-extrabold px-1 rounded">
+                            HOY
+                          </span>
+                        )}
+                        {day.isPast && (
+                          <span className="ml-1 text-[9px] bg-red-100 text-red-700 font-bold px-1 rounded">
+                            Pasado [F]
+                          </span>
+                        )}
+                        {day.isFuture && (
+                          <span className="ml-1 text-[9px] bg-slate-200 text-slate-600 font-bold px-1 rounded">
+                            Bloqueado
+                          </span>
+                        )}
+                      </div>
+                    </th>
+                  ))}
 
-                      {/* Student info */}
-                      <td className="py-3 px-4">
-                        <div className="flex items-center gap-3">
-                          <SafeImage
-                            src={st.foto}
-                            alt={st.nombre}
-                            fallbackType="student"
-                            fallbackText={st.nombre}
-                            fallbackExtra={st.grado}
-                            className="w-8 h-8 rounded-full object-cover shrink-0 border border-slate-200 shadow-2xs bg-white"
-                          />
-                          <div className="min-w-0">
-                            <span className="font-bold text-slate-900 block truncate">
-                              {st.nombre} {st.apellidos}
-                            </span>
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="text-[10px] font-mono text-slate-500">
-                                {st.matricula}
+                  <th className="py-3.5 px-4 text-center w-28">Acciones</th>
+                </tr>
+              </thead>
+
+              <tbody className="divide-y divide-slate-100 text-xs">
+                {paginatedStudents.length === 0 ? (
+                  <tr>
+                    <td colSpan={9} className="py-12 text-center text-slate-400">
+                      No se encontraron alumnos para{' '}
+                      {selectedGrado === 'todos' && selectedGrupo === 'todos'
+                        ? 'los grupos seleccionados'
+                        : `${selectedGrado === 'todos' ? 'Todos los grados' : selectedGrado} "${
+                            selectedGrupo === 'todos' ? 'Todos' : selectedGrupo
+                          }"`}
+                      .
+                    </td>
+                  </tr>
+                ) : (
+                  paginatedStudents.map((st, index) => {
+                    const isHighlighted = highlightedStudentId === st.id;
+                    const globalIndex = startIndex + index + 1;
+
+                    return (
+                      <tr
+                        key={st.id}
+                        ref={(el) => {
+                          studentRowRefs.current[st.id] = el;
+                        }}
+                        className={`transition-all duration-300 ${
+                          isHighlighted
+                            ? 'bg-emerald-100/90 ring-2 ring-emerald-500 ring-inset font-semibold'
+                            : index % 2 === 0
+                            ? 'bg-white hover:bg-slate-50/80'
+                            : 'bg-slate-50/40 hover:bg-slate-100/60'
+                        }`}
+                      >
+                        <td className="py-3 px-4 text-center text-slate-400 font-mono text-[11px]">
+                          {globalIndex}
+                        </td>
+
+                        {/* Student info */}
+                        <td className="py-3 px-4">
+                          <div className="flex items-center gap-3">
+                            <SafeImage
+                              src={st.foto}
+                              alt={st.nombre}
+                              fallbackType="student"
+                              fallbackText={st.nombre}
+                              fallbackExtra={st.grado}
+                              className="w-8 h-8 rounded-full object-cover shrink-0 border border-slate-200 shadow-2xs bg-white"
+                            />
+                            <div className="min-w-0">
+                              <span className="font-bold text-slate-900 block truncate">
+                                {st.nombre} {st.apellidos}
                               </span>
-                              <span className="text-[10px] font-semibold text-indigo-700 bg-indigo-50 px-1.5 py-0.2 rounded border border-indigo-200 truncate">
-                                Docente(s):{' '}
-                                {(() => {
-                                  const tchs = getStudentAssignedTeachers(st);
-                                  if (tchs.length > 0) {
-                                    return tchs.map((t) => t.nombre).join(', ');
-                                  }
-                                  return st.docenteNombre || 'Titular';
-                                })()}
-                              </span>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-[10px] font-mono text-slate-500">
+                                  {st.matricula}
+                                </span>
+                                <span className="text-[10px] font-semibold text-indigo-700 bg-indigo-50 px-1.5 py-0.2 rounded border border-indigo-200 truncate">
+                                  Docente(s):{' '}
+                                  {(() => {
+                                    const tchs = getStudentAssignedTeachers(st);
+                                    if (tchs.length > 0) {
+                                      return tchs.map((t) => t.nombre).join(', ');
+                                    }
+                                    return st.docenteNombre || 'Titular';
+                                  })()}
+                                </span>
+                              </div>
                             </div>
                           </div>
-                        </div>
-                      </td>
+                        </td>
 
-                      <td className="py-3 px-2 text-center font-bold text-slate-600">
-                        {st.grado} "{st.grupo}"
-                      </td>
+                        <td className="py-3 px-2 text-center font-bold text-slate-600">
+                          {st.grado} "{st.grupo}"
+                        </td>
 
-                      {/* 5 Day Cells (Lunes a Viernes) */}
-                      {weekDays.map((day) => {
-                        const record = getRecordForDay(st.id, day.iso);
-                        const estado = record?.estado;
-                        const hasPendingJustification = record?.justificanteEstado === 'pendiente';
-                        const canCoordChangeToJ =
-                          Boolean(record) &&
-                          estado !== 'justificado' &&
-                          isCoordinatorAssignedToStudentGroup(st);
+                        {/* 5 Day Cells (Lunes a Viernes) */}
+                        {weekDays.map((day) => {
+                          const record = getRecordForDay(st.id, day.iso);
+                          const estado = record?.estado;
+                          const hasPendingJustification = record?.justificanteEstado === 'pendiente';
+                          const canCoordChangeToJ =
+                            Boolean(record) &&
+                            estado !== 'justificado' &&
+                            isCoordinatorAssignedToStudentGroup(st);
 
-                        return (
-                          <td
-                            key={day.iso}
-                            className={`py-2 px-2 text-center transition-colors ${
-                              selectedDayIndex === day.index ? 'bg-teal-50/30' : ''
+                          return (
+                            <td
+                              key={day.iso}
+                              className={`py-2 px-2 text-center transition-colors ${
+                                selectedDayIndex === day.index ? 'bg-teal-50/30' : ''
+                              }`}
+                            >
+                              <div className="flex flex-col items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleCycleManualStatus(st, day.iso)}
+                                  className={`w-full py-1.5 px-2 rounded-lg font-bold text-xs transition-all active:scale-95 shadow-2xs flex items-center justify-center gap-1 ${
+                                    day.isFuture && !estado
+                                      ? 'bg-slate-100/40 text-slate-300 border border-dashed border-slate-200 cursor-not-allowed'
+                                      : estado === 'presente'
+                                      ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200 border border-emerald-300 cursor-pointer'
+                                      : estado === 'retardo'
+                                      ? 'bg-amber-100 text-amber-800 hover:bg-amber-200 border border-amber-300 cursor-pointer'
+                                      : estado === 'falta'
+                                      ? 'bg-red-100 text-red-800 hover:bg-red-200 border border-red-300 cursor-pointer'
+                                      : estado === 'justificado'
+                                      ? 'bg-blue-100 text-blue-800 hover:bg-blue-200 border border-blue-300 cursor-pointer'
+                                      : 'bg-slate-100/70 text-slate-400 hover:bg-slate-200 hover:text-slate-700 border border-dashed border-slate-300 cursor-pointer'
+                                  }`}
+                                  title={
+                                    day.isFuture
+                                      ? 'Fecha futura bloqueada: solo se puede tomar asistencia del día actual'
+                                      : record
+                                      ? canCoordChangeToJ
+                                        ? `${estado?.toUpperCase()} (${record.hora || 'S/H'}) — Clic como Coordinador del grupo para cambiar a [J] Justificado`
+                                        : `${estado?.toUpperCase()} — Registrado a las ${record.hora || 'S/H'} (Solo el Coordinador del grupo puede cambiar a [J])`
+                                      : day.isPast
+                                      ? 'Fecha pasada: al hacer clic se colocará automáticamente en [F] Falta'
+                                      : 'Clic para registrar asistencia del día actual (se asigna P, R o F automático según la hora actual)'
+                                  }
+                                >
+                                  {estado === 'presente' && <span>P</span>}
+                                  {estado === 'retardo' && <span>R</span>}
+                                  {estado === 'falta' && <span>F</span>}
+                                  {estado === 'justificado' && <span>J</span>}
+                                  {!estado && <span>-</span>}
+                                </button>
+                                {hasPendingJustification && (
+                                  <span
+                                    className="text-[9px] font-extrabold px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300 truncate max-w-[90px]"
+                                    title={`Justificante enviado por Tutor: ${record?.justificanteMotivo || ''}`}
+                                  >
+                                    📄 Justificante
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                          );
+                        })}
+
+                        {/* Action column */}
+                        <td className="py-3 px-4 text-center">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleProcessScan(
+                                `https://dashboard.mycollege.com.mx/asistencia?alumno=${encodeURIComponent(
+                                  st.matricula
+                                )}&sid=${encodeURIComponent(st.id)}&colegio=${encodeURIComponent(
+                                  activeCollege.id
+                                )}&curp=${encodeURIComponent(st.curp)}&grado=${encodeURIComponent(
+                                  st.grado
+                                )}&grupo=${encodeURIComponent(st.grupo)}&docente=${encodeURIComponent(
+                                  st.docenteId || getStudentAssignedTeacher(st)?.id || ''
+                                )}`,
+                                'clase'
+                              )
+                            }
+                            className="px-2 py-1 text-[11px] font-semibold text-teal-700 bg-teal-50 hover:bg-teal-100 rounded-lg border border-teal-200 transition-colors inline-flex items-center gap-1 cursor-pointer"
+                            title="Escanear código QR del alumno en el módulo del docente asignado"
+                          >
+                            <QrCode className="w-3 h-3" />
+                            <span>Escanear QR</span>
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          )}
+
+          {viewScope === 'mes' && (
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="bg-slate-100/80 text-slate-700 text-xs font-bold border-b border-slate-200">
+                  <th className="py-3.5 px-3 w-12 text-center sticky left-0 bg-slate-100 z-10">#</th>
+                  <th className="py-3.5 px-3 min-w-[220px] sticky left-12 bg-slate-100 z-10">Alumno / Matrícula</th>
+                  <th className="py-3.5 px-2 text-center w-16">Grupo</th>
+                  <th className="py-3.5 px-2 text-center w-12 bg-emerald-50 text-emerald-800" title="Presentes">P</th>
+                  <th className="py-3.5 px-2 text-center w-12 bg-amber-50 text-amber-800" title="Retardos">R</th>
+                  <th className="py-3.5 px-2 text-center w-12 bg-red-50 text-red-800" title="Faltas">F</th>
+                  <th className="py-3.5 px-2 text-center w-12 bg-blue-50 text-blue-800" title="Justificados">J</th>
+                  <th className="py-3.5 px-3 text-center w-24 bg-teal-50 text-teal-900 font-extrabold">% Asist.</th>
+                  {monthSchoolDays.map((d) => (
+                    <th key={d.iso} className="py-2 px-1 text-center min-w-[34px] border-l border-slate-200/60">
+                      <div className="text-[10px] font-bold text-slate-700">{d.dayName}</div>
+                      <div className="text-[9px] text-slate-500 font-mono">{d.dayNum}</div>
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-xs">
+                {monthStudentStats.slice(startIndex, startIndex + itemsPerPage).length === 0 ? (
+                  <tr>
+                    <td colSpan={8 + monthSchoolDays.length} className="py-12 text-center text-slate-400">
+                      No se encontraron alumnos para el mes seleccionado.
+                    </td>
+                  </tr>
+                ) : (
+                  monthStudentStats.slice(startIndex, startIndex + itemsPerPage).map((row, idx) => {
+                    const st = row.student;
+                    const globalIndex = startIndex + idx + 1;
+                    return (
+                      <tr key={st.id} className="hover:bg-slate-50/80 transition-colors">
+                        <td className="py-2.5 px-3 text-center text-slate-400 font-mono text-[11px] sticky left-0 bg-white z-10">
+                          {globalIndex}
+                        </td>
+                        <td className="py-2.5 px-3 sticky left-12 bg-white z-10">
+                          <div className="font-bold text-slate-900 truncate max-w-[200px]">
+                            {st.nombre} {st.apellidos}
+                          </div>
+                          <div className="text-[10px] font-mono text-slate-500">{st.matricula}</div>
+                        </td>
+                        <td className="py-2.5 px-2 text-center font-bold text-slate-600">
+                          {st.grado} "{st.grupo}"
+                        </td>
+                        <td className="py-2.5 px-2 text-center font-bold text-emerald-700 bg-emerald-50/50">
+                          {row.presentes}
+                        </td>
+                        <td className="py-2.5 px-2 text-center font-bold text-amber-700 bg-amber-50/50">
+                          {row.retardos}
+                        </td>
+                        <td className="py-2.5 px-2 text-center font-bold text-red-700 bg-red-50/50">
+                          {row.faltas}
+                        </td>
+                        <td className="py-2.5 px-2 text-center font-bold text-blue-700 bg-blue-50/50">
+                          {row.justificados}
+                        </td>
+                        <td className="py-2.5 px-3 text-center bg-teal-50/40">
+                          <span
+                            className={`inline-block px-2 py-0.5 rounded-full font-extrabold text-[11px] ${
+                              row.pct >= 90
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : row.pct >= 80
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-red-100 text-red-800'
                             }`}
                           >
-                            <div className="flex flex-col items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => handleCycleManualStatus(st, day.iso)}
-                                className={`w-full py-1.5 px-2 rounded-lg font-bold text-xs transition-all active:scale-95 shadow-2xs flex items-center justify-center gap-1 ${
-                                  day.isFuture && !estado
-                                    ? 'bg-slate-100/40 text-slate-300 border border-dashed border-slate-200 cursor-not-allowed'
-                                    : estado === 'presente'
-                                    ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200 border border-emerald-300 cursor-pointer'
-                                    : estado === 'retardo'
-                                    ? 'bg-amber-100 text-amber-800 hover:bg-amber-200 border border-amber-300 cursor-pointer'
-                                    : estado === 'falta'
-                                    ? 'bg-red-100 text-red-800 hover:bg-red-200 border border-red-300 cursor-pointer'
-                                    : estado === 'justificado'
-                                    ? 'bg-blue-100 text-blue-800 hover:bg-blue-200 border border-blue-300 cursor-pointer'
-                                    : 'bg-slate-100/70 text-slate-400 hover:bg-slate-200 hover:text-slate-700 border border-dashed border-slate-300 cursor-pointer'
+                            {row.pct}%
+                          </span>
+                        </td>
+                        {monthSchoolDays.map((d) => {
+                          const rec = row.recordsByDay[d.iso];
+                          const est = rec?.estado;
+                          return (
+                            <td key={d.iso} className="py-1 px-1 text-center border-l border-slate-100">
+                              <span
+                                className={`inline-block w-6 h-6 leading-6 text-center rounded text-[10px] font-bold ${
+                                  est === 'presente'
+                                    ? 'bg-emerald-100 text-emerald-800 font-extrabold'
+                                    : est === 'retardo'
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : est === 'falta'
+                                    ? 'bg-red-100 text-red-800'
+                                    : est === 'justificado'
+                                    ? 'bg-blue-100 text-blue-800'
+                                    : 'text-slate-300'
                                 }`}
                                 title={
-                                  day.isFuture
-                                    ? 'Fecha futura bloqueada: solo se puede tomar asistencia del día actual'
-                                    : record
-                                    ? canCoordChangeToJ
-                                      ? `${estado?.toUpperCase()} (${record.hora || 'S/H'}) — Clic como Coordinador del grupo para cambiar a [J] Justificado`
-                                      : `${estado?.toUpperCase()} — Registrado a las ${record.hora || 'S/H'} (Solo el Coordinador del grupo puede cambiar a [J])`
-                                    : day.isPast
-                                    ? 'Fecha pasada: al hacer clic se colocará automáticamente en [F] Falta'
-                                    : 'Clic para registrar asistencia del día actual (se asigna P, R o F automático según la hora actual)'
+                                  rec
+                                    ? `${d.iso}: ${rec.estado.toUpperCase()} (${rec.hora || ''})`
+                                    : `${d.iso}: Sin registro`
                                 }
                               >
-                                {estado === 'presente' && <span>P</span>}
-                                {estado === 'retardo' && <span>R</span>}
-                                {estado === 'falta' && <span>F</span>}
-                                {estado === 'justificado' && <span>J</span>}
-                                {!estado && <span>-</span>}
-                              </button>
-                              {hasPendingJustification && (
-                                <span
-                                  className="text-[9px] font-extrabold px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300 truncate max-w-[90px]"
-                                  title={`Justificante enviado por Tutor: ${record?.justificanteMotivo || ''}`}
-                                >
-                                  📄 Justificante
-                                </span>
-                              )}
-                            </div>
-                          </td>
-                        );
-                      })}
+                                {est === 'presente' ? 'P' : est === 'retardo' ? 'R' : est === 'falta' ? 'F' : est === 'justificado' ? 'J' : '·'}
+                              </span>
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          )}
 
-                      {/* Action column */}
-                      <td className="py-3 px-4 text-center">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleProcessScan(
-                              `https://dashboard.mycollege.com.mx/asistencia?alumno=${encodeURIComponent(
-                                st.matricula
-                              )}&sid=${encodeURIComponent(st.id)}&colegio=${encodeURIComponent(
-                                activeCollege.id
-                              )}&curp=${encodeURIComponent(st.curp)}&grado=${encodeURIComponent(
-                                st.grado
-                              )}&grupo=${encodeURIComponent(st.grupo)}&docente=${encodeURIComponent(
-                                st.docenteId || getStudentAssignedTeacher(st)?.id || ''
-                              )}`,
-                              'clase'
-                            )
-                          }
-                          className="px-2 py-1 text-[11px] font-semibold text-teal-700 bg-teal-50 hover:bg-teal-100 rounded-lg border border-teal-200 transition-colors inline-flex items-center gap-1 cursor-pointer"
-                          title="Escanear código QR del alumno en el módulo del docente asignado"
-                        >
-                          <QrCode className="w-3 h-3" />
-                          <span>Escanear QR</span>
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+          {viewScope === 'meses' && (
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="bg-slate-100/80 text-slate-700 text-xs font-bold border-b border-slate-200">
+                  <th className="py-3.5 px-4 w-12 text-center">#</th>
+                  <th className="py-3.5 px-4 min-w-[220px]">Alumno / Matrícula</th>
+                  <th className="py-3.5 px-2 text-center w-20">Grupo</th>
+                  {selectedMonthsKeys.map((mKey) => {
+                    const [y, m] = mKey.split('-');
+                    const date = new Date(parseInt(y, 10), parseInt(m, 10) - 1, 1);
+                    const label = date.toLocaleDateString('es-MX', { month: 'short', year: '2-digit' }).toUpperCase();
+                    return (
+                      <th key={mKey} className="py-3.5 px-3 text-center min-w-[90px] bg-slate-50 border-l border-slate-200">
+                        {label}
+                      </th>
+                    );
+                  })}
+                  <th className="py-3.5 px-3 text-center w-24 bg-red-50 text-red-800">Total Faltas</th>
+                  <th className="py-3.5 px-3 text-center w-24 bg-blue-50 text-blue-800">Total Justif.</th>
+                  <th className="py-3.5 px-3 text-center w-28 bg-teal-50 text-teal-900 font-extrabold">% Global</th>
+                  <th className="py-3.5 px-4 text-center w-28">Estatus</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-xs">
+                {multiMonthStudentStats.slice(startIndex, startIndex + itemsPerPage).length === 0 ? (
+                  <tr>
+                    <td colSpan={6 + selectedMonthsKeys.length} className="py-12 text-center text-slate-400">
+                      No se encontraron alumnos para el periodo multi-mes seleccionado.
+                    </td>
+                  </tr>
+                ) : (
+                  multiMonthStudentStats.slice(startIndex, startIndex + itemsPerPage).map((row, idx) => {
+                    const st = row.student;
+                    const globalIndex = startIndex + idx + 1;
+                    return (
+                      <tr key={st.id} className="hover:bg-slate-50/80 transition-colors">
+                        <td className="py-3 px-4 text-center text-slate-400 font-mono text-[11px]">
+                          {globalIndex}
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="font-bold text-slate-900">{st.nombre} {st.apellidos}</div>
+                          <div className="text-[10px] font-mono text-slate-500">{st.matricula}</div>
+                        </td>
+                        <td className="py-3 px-2 text-center font-bold text-slate-600">
+                          {st.grado} "{st.grupo}"
+                        </td>
+                        {selectedMonthsKeys.map((mKey) => {
+                          const mData = row.monthPcts[mKey];
+                          return (
+                            <td key={mKey} className="py-3 px-3 text-center border-l border-slate-100 font-bold">
+                              {mData && mData.total > 0 ? (
+                                <div>
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[11px] ${
+                                      mData.pct >= 90
+                                        ? 'bg-emerald-50 text-emerald-800'
+                                        : mData.pct >= 80
+                                        ? 'bg-amber-50 text-amber-800'
+                                        : 'bg-red-50 text-red-800'
+                                    }`}
+                                  >
+                                    {mData.pct}%
+                                  </span>
+                                  <div className="text-[9px] text-slate-400 font-normal">
+                                    {mData.count}/{mData.total}
+                                  </div>
+                                </div>
+                              ) : (
+                                <span className="text-slate-300">-</span>
+                              )}
+                            </td>
+                          );
+                        })}
+                        <td className="py-3 px-3 text-center font-extrabold text-red-700 bg-red-50/40">
+                          {row.totalF}
+                        </td>
+                        <td className="py-3 px-3 text-center font-extrabold text-blue-700 bg-blue-50/40">
+                          {row.totalJ}
+                        </td>
+                        <td className="py-3 px-3 text-center bg-teal-50/50">
+                          <span
+                            className={`px-2.5 py-1 rounded-full font-extrabold text-xs shadow-2xs ${
+                              row.globalPct >= 90
+                                ? 'bg-emerald-500 text-white'
+                                : row.globalPct >= 80
+                                ? 'bg-amber-500 text-white'
+                                : 'bg-red-500 text-white'
+                            }`}
+                          >
+                            {row.globalPct}%
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-center">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              row.globalPct >= 90
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : row.globalPct >= 80
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-red-100 text-red-800'
+                            }`}
+                          >
+                            {row.globalPct >= 90 ? 'Regular / Alta' : row.globalPct >= 80 ? 'Alerta' : 'Riesgo Crítico'}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          )}
         </div>
 
         {/* Footer with pagination (10, 30 o 50 por lista) and summary */}

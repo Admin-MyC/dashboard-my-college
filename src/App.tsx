@@ -54,11 +54,14 @@ import { TutorEnFilaModal } from './components/TutorEnFilaModal';
 import {
   startSessionHeartbeat,
   terminateUserSession,
+  clearCurrentSessionId,
   INACTIVITY_TIMEOUT_MS,
   recordUserActivity,
   getLastUserActivity,
   clearLastUserActivity,
 } from './services/sessionService';
+import { apiClient } from './services/apiClient';
+import { getCollegeDemoStatus, getTodayIsoDate } from './utils/demoStatusHelper';
 import {
   DEFAULT_ROLE_PERMISSIONS,
   SYSTEM_MODULES_REGISTRY,
@@ -191,6 +194,8 @@ const AppContent: React.FC = () => {
     deactivateCollegeSupportMode,
     requestDemoRenewalContact,
     triggerTutorEnFila,
+    sendEmailNotification,
+    addActivityLog,
   } = useApp();
   const mainScrollRef = React.useRef<HTMLElement | null>(null);
 
@@ -208,32 +213,23 @@ const AppContent: React.FC = () => {
     }
   };
 
-  // Authentication state: persists across page refreshes
+  // Authentication state: requires active in-memory Bearer token obtained via login
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
-    try {
-      const savedAuth =
-        sessionStorage.getItem('my_college_v1_is_authenticated') ??
-        localStorage.getItem('my_college_v1_is_authenticated');
-      const isAuth = savedAuth !== null ? savedAuth === 'true' : true;
-      if (isAuth) {
-        recordUserActivity();
-      }
-      return isAuth;
-    } catch {
-      return true;
-    }
+    return Boolean(apiClient.getAuthToken());
   });
 
-  // Keep authentication state stored in both sessionStorage and localStorage so page refresh never logs out
+  // If authenticated state ever exists without an in-memory token, force re-authentication
+  useEffect(() => {
+    if (isAuthenticated && !apiClient.getAuthToken()) {
+      setIsAuthenticated(false);
+    }
+  }, [isAuthenticated]);
+
+  // Keep minimal UI state synchronized when explicitly logged out
   useEffect(() => {
     const val = isAuthenticated ? 'true' : 'false';
     try {
       sessionStorage.setItem('my_college_v1_is_authenticated', val);
-    } catch {
-      // ignore
-    }
-    try {
-      localStorage.setItem('my_college_v1_is_authenticated', val);
     } catch {
       // ignore
     }
@@ -278,6 +274,248 @@ const AppContent: React.FC = () => {
   const [demoContactSentFeedback, setDemoContactSentFeedback] = useState(false);
   const [isDriveScreenOpen, setIsDriveScreenOpen] = useState(false);
   const [enFilaModalResult, setEnFilaModalResult] = useState<TriggerEnFilaResult | null>(null);
+  const [sentinelActiveAlertsCount, setSentinelActiveAlertsCount] = useState(0);
+  const [sentinelEnabled, setSentinelEnabled] = useState(true);
+  const [persistenceWarning, setPersistenceWarning] = useState<string | null>(null);
+
+  const syncSentinelNotifications = React.useCallback(
+    (overview: any) => {
+      if (
+        !overview ||
+        (currentUser?.rol !== 'superusuario' && currentUser?.rol !== 'soporte')
+      ) {
+        return;
+      }
+      setSentinelActiveAlertsCount(Number(overview?.stats?.activeAlerts || 0));
+      setSentinelEnabled(overview?.config?.enabled !== false);
+
+      const alerts: any[] = Array.isArray(overview?.alerts) ? overview.alerts : [];
+      const activeAlerts = alerts.filter(
+        (a) => a && a.estado === 'activa' && a.tipo !== 'conflicto_sesion'
+      );
+      if (activeAlerts.length === 0) return;
+
+      const STORAGE_SYNC_KEY = 'my_college_sentinel_synced_ids_v1';
+      let syncedIds: string[] = [];
+      try {
+        const raw = localStorage.getItem(STORAGE_SYNC_KEY);
+        if (raw) syncedIds = JSON.parse(raw);
+      } catch {}
+      const syncedSet = new Set(Array.isArray(syncedIds) ? syncedIds : []);
+      let changed = false;
+
+      const globalSecurityUsers = users.filter(
+        (u) => (u.rol === 'superusuario' || u.rol === 'soporte') && u.activo !== false
+      );
+      const targetUserTokens = Array.from(
+        new Set(
+          [
+            currentUser.id,
+            currentUser.correo || '',
+            currentUser.usuarioLogin || '',
+            ...globalSecurityUsers.flatMap((u) => [u.id, u.correo || '', u.usuarioLogin || '']),
+          ].filter(Boolean)
+        )
+      );
+
+      for (const alert of activeAlerts) {
+        const notifId = `sentinel-${alert.id}`;
+        if (!syncedSet.has(notifId)) {
+          syncedSet.add(notifId);
+          changed = true;
+          const recipients =
+            Array.isArray(alert.emailDestinatarios) && alert.emailDestinatarios.length > 0
+              ? alert.emailDestinatarios
+              : Array.from(
+                  new Set([
+                    'superadmin@mycollege.edu',
+                    'soporte@mycollege.edu',
+                    ...(currentUser.correo ? [currentUser.correo] : []),
+                  ])
+                );
+          const sevLabel = String(alert.severidad || 'alta').toUpperCase();
+          const siteLabel = alert.sitioOrigen || alert.detalles?.sitioOrigen || '';
+          const geoLabel = alert.ubicacionAproximada || alert.detalles?.geo?.summary || '';
+          const lat = Number(alert.detalles?.geo?.latitud);
+          const lon = Number(alert.detalles?.geo?.longitud);
+          const hasCoords = Number.isFinite(lat) && Number.isFinite(lon);
+          sendEmailNotification({
+            id: notifId,
+            skipRemoteEmail: true,
+            colegioId: 'global',
+            colegioNombre: 'Vigilante de Seguridad 24/7',
+            destinatarios: recipients,
+            rolesDestino: ['superusuario', 'soporte'],
+            usuariosDestino: targetUserTokens,
+            asunto: `[Vigilante de Seguridad - ${sevLabel}] ${alert.titulo}`,
+            cuerpo: [
+              alert.descripcion,
+              '',
+              '=== DETALLES DE LA AMENAZA ===',
+              `• Severidad: ${sevLabel}`,
+              alert.ip ? `• Dirección IP: ${alert.ip}` : '',
+              geoLabel ? `• Ubicación física aprox. (por IP): ${geoLabel}` : '',
+              hasCoords ? `• Mapa zona aproximada: https://www.google.com/maps?q=${lat},${lon}` : '',
+              siteLabel ? `• Sitio / Origen: ${siteLabel}` : '',
+              alert.usuarioObjetivo ? `• Actor / Cuenta Objetivo: ${alert.usuarioObjetivo}` : '',
+              alert.endpoint ? `• Ruta / Endpoint: ${alert.endpoint}` : '',
+              `• Eventos detectados: ${alert.conteoEventos || 1}`,
+              `• Fecha: ${alert.detectadoEn || new Date().toISOString()}`,
+              '',
+              'Nota: La dirección física es aproximada por geolocalización de IP (ciudad/zona y proveedor de red). Abre el botón del Escudo (Auditoría de Seguridad) en Superusuario o Soporte para bloquear la IP, cerrar sesiones activas o marcar como solucionada/cancelada.',
+            ]
+              .filter(Boolean)
+              .join('\n'),
+            categoria: 'seguridad',
+            prioridad: 'urgente',
+          });
+        }
+      }
+
+      if (changed) {
+        try {
+          localStorage.setItem(
+            STORAGE_SYNC_KEY,
+            JSON.stringify(Array.from(syncedSet).slice(-120))
+          );
+        } catch {}
+      }
+    },
+    [currentUser, users, sendEmailNotification]
+  );
+
+  // Poll Security Sentinel every 20s when authenticated as Superusuario or Soporte
+  useEffect(() => {
+    const canViewSentinel =
+      currentUser?.rol === 'superusuario' || currentUser?.rol === 'soporte';
+    if (!isAuthenticated || !canViewSentinel || !apiClient.getAuthToken()) {
+      setSentinelActiveAlertsCount(0);
+      return;
+    }
+
+    let cancelled = false;
+    const pollSentinel = async () => {
+      try {
+        const res = await fetch('/api/security/sentinel', {
+          headers: apiClient.getAuthHeaders(),
+        });
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
+        if (!cancelled && data?.success) {
+          syncSentinelNotifications(data);
+        }
+      } catch {
+        // ignore transient network errors
+      }
+    };
+
+    void pollSentinel();
+    const timer = setInterval(pollSentinel, 20000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [isAuthenticated, currentUser?.rol, syncSentinelNotifications]);
+
+  // Automatic daily 10-day Demo expiration alert to the college (email + official Notification Bell)
+  useEffect(() => {
+    if (!isAuthenticated || !currentUser || colleges.length === 0) return;
+
+    const userRole = String(currentUser.rol || '').toLowerCase();
+    const isStaffOrGlobal =
+      userRole === 'superusuario' ||
+      userRole === 'soporte' ||
+      userRole === 'administrador' ||
+      userRole === 'directivo' ||
+      userRole === 'coordinador' ||
+      userRole === 'control_escolar';
+    if (!isStaffOrGlobal) return;
+
+    const todayStr = getTodayIsoDate();
+    const DEMO_ALERT_STORAGE_KEY = 'my_college_demo_10d_alerts_v1';
+    let sentKeys: string[] = [];
+    try {
+      const raw = localStorage.getItem(DEMO_ALERT_STORAGE_KEY);
+      if (raw) sentKeys = JSON.parse(raw);
+    } catch {}
+    const sentSet = new Set<string>(Array.isArray(sentKeys) ? sentKeys : []);
+    let changed = false;
+
+    const candidateColleges =
+      userRole === 'superusuario' || userRole === 'soporte'
+        ? colleges
+        : colleges.filter(
+            (c) => c.id === currentUser.colegioId || c.adminUserId === currentUser.id
+          );
+
+    for (const col of candidateColleges) {
+      const demoStatus = getCollegeDemoStatus(col);
+      if (!demoStatus || !demoStatus.isExpiringSoon10Days) continue;
+
+      const alertKey = `demo-10d-${col.id}-${demoStatus.expirationDate}-${todayStr}`;
+      if (sentSet.has(alertKey)) continue;
+
+      sentSet.add(alertKey);
+      changed = true;
+
+      const adminUser =
+        users.find((u) => u.id === col.adminUserId) ||
+        users.find((u) => u.colegioId === col.id && u.rol === 'administrador');
+
+      const recipients = Array.from(
+        new Set(
+          [col.correo, col.email, adminUser?.correo]
+            .map((e) => String(e || '').trim())
+            .filter((e) => e.includes('@'))
+        )
+      );
+
+      const targetUserTokens = Array.from(
+        new Set(
+          [col.adminUserId, adminUser?.id, adminUser?.correo, adminUser?.usuarioLogin, col.correo]
+            .map((t) => String(t || '').trim())
+            .filter(Boolean)
+        )
+      );
+
+      const durLabel = demoStatus.durationMonths === 2 ? '2 meses' : '1 mes';
+      const daysLabel =
+        demoStatus.daysRemaining === 1 ? '1 día' : `${demoStatus.daysRemaining} días`;
+
+      sendEmailNotification({
+        id: alertKey,
+        colegioId: col.id,
+        colegioNombre: col.nombre,
+        destinatarios: recipients.length > 0 ? recipients : ['administrador@mycollege.edu.mx'],
+        rolesDestino: ['administrador', 'directivo', 'coordinador', 'control_escolar'],
+        usuariosDestino: targetUserTokens,
+        asunto: `[Aviso Importante · Últimos 10 días de Demo] Quedan ${daysLabel} de prueba (${col.nombre})`,
+        cuerpo:
+          `AVISO DE VENCIMIENTO DE PERIODO DEMO (${durLabel.toUpperCase()})\n\n` +
+          `Estimado equipo directivo y administrativo de "${col.nombre}":\n\n` +
+          `Su periodo de demostración de ${durLabel} se encuentra en sus últimos 10 días de vigencia. Restan únicamente ${daysLabel} antes de que concluya el periodo de prueba.\n\n` +
+          `=== DETALLES DEL PERIODO DE PRUEBA ===\n` +
+          `• Institución: ${col.nombre}\n` +
+          `• Modalidad Actual: Demo (${durLabel})\n` +
+          `• Fecha de Creación: ${demoStatus.startDate}\n` +
+          `• Fecha de Vencimiento: ${demoStatus.expirationDate}\n` +
+          `• Días Restantes: ${demoStatus.daysRemaining}\n\n` +
+          `Al cumplirse la fecha de vencimiento, el acceso al panel de la plataforma quedará bloqueado automáticamente hasta contratar un Plan Permanente.\n` +
+          `Si deseas activar tu Plan Permanente sin interrupciones, contáctanos desde tu panel administrativo.`,
+        categoria: 'facturacion',
+        prioridad: 'urgente',
+      });
+    }
+
+    if (changed) {
+      try {
+        localStorage.setItem(
+          DEMO_ALERT_STORAGE_KEY,
+          JSON.stringify(Array.from(sentSet).slice(-120))
+        );
+      } catch {}
+    }
+  }, [isAuthenticated, currentUser, colleges, users, sendEmailNotification]);
 
   const handleTriggerEnFila = (studentIds?: string[]) => {
     const res = triggerTutorEnFila(
@@ -389,18 +627,38 @@ const AppContent: React.FC = () => {
       const isNowGlobal = selectedCollegeId === null;
       prevCollegeRef.current = selectedCollegeId;
 
-      if (wasGlobal && !isNowGlobal) {
-        const firstTab = getFirstAllowedModuleForRole(
+      if (!isNowGlobal) {
+        // Entering a college from global OR switching directly between colleges
+        const globalTabs = [
+          'dashboard_general',
+          'colegios',
+          'usuarios_globales',
+          'perfiles',
+          'permisos',
+          'planes_modulos',
+          'comisiones_plataforma',
+          'bitacora_logs',
+        ];
+        const isCurrentTabGlobal = globalTabs.includes(currentTab);
+        const isCurrentTabAllowedInNewCol = hasRolePermission(
           currentUser?.rol || 'superusuario',
-          true,
-          (r, modId) => hasRolePermission(r, modId, selectedCollegeId)
+          currentTab,
+          selectedCollegeId
         );
-        setCurrentTab(firstTab);
-        try {
-          sessionStorage.setItem('my_college_v1_current_tab', firstTab);
-          localStorage.setItem('my_college_v1_current_tab', firstTab);
-        } catch {
-          // ignore
+
+        if (wasGlobal || isCurrentTabGlobal || !isCurrentTabAllowedInNewCol) {
+          const firstTab = getFirstAllowedModuleForRole(
+            currentUser?.rol || 'superusuario',
+            true,
+            (r, modId) => hasRolePermission(r, modId, selectedCollegeId)
+          );
+          setCurrentTab(firstTab);
+          try {
+            sessionStorage.setItem('my_college_v1_current_tab', firstTab);
+            localStorage.setItem('my_college_v1_current_tab', firstTab);
+          } catch {
+            // ignore
+          }
         }
       } else if (
         !wasGlobal &&
@@ -416,7 +674,7 @@ const AppContent: React.FC = () => {
         }
       }
     }
-  }, [selectedCollegeId, currentUser?.rol]);
+  }, [selectedCollegeId, currentUser?.rol, currentTab]);
 
   // Always position at the top whenever currentTab, authentication state, or selectedCollegeId changes
   useEffect(() => {
@@ -428,12 +686,33 @@ const AppContent: React.FC = () => {
   // Single Active Session Heartbeat & Concurrency Detection
   useEffect(() => {
     if (isAuthenticated && currentUser) {
-      const stopHeartbeat = startSessionHeartbeat(currentUser, (_reason) => {
-        handleLogout();
+      const stopHeartbeat = startSessionHeartbeat(currentUser, (reason) => {
+        handleLogout(reason);
       });
       return () => stopHeartbeat();
     }
   }, [isAuthenticated, currentUser?.id]);
+
+  // Listen for unexpected 401 session rejections or DB write persistence errors
+  useEffect(() => {
+    const onAuth401 = () => {
+      if (isAuthenticated) {
+        handleLogout('Tu sesión expiró o el servidor fue actualizado. Inicia sesión nuevamente.');
+      }
+    };
+    const onPersistenceWarning = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (detail?.message) {
+        setPersistenceWarning(detail.message);
+      }
+    };
+    window.addEventListener('mycollege:auth-401', onAuth401);
+    window.addEventListener('mycollege:persistence-warning', onPersistenceWarning);
+    return () => {
+      window.removeEventListener('mycollege:auth-401', onAuth401);
+      window.removeEventListener('mycollege:persistence-warning', onPersistenceWarning);
+    };
+  }, [isAuthenticated]);
 
   // Deny access immediately if the currently logged-in user (except superusuario, tutor, alumno) is explicitly marked inactive
   useEffect(() => {
@@ -530,9 +809,21 @@ const AppContent: React.FC = () => {
     scrollToTop();
   };
 
-  const handleLogout = async () => {
+  const handleLogout = async (reasonOrEvent?: string | React.MouseEvent | React.SyntheticEvent) => {
+    const reason = typeof reasonOrEvent === 'string' ? reasonOrEvent : undefined;
+    if (reason) {
+      try {
+        sessionStorage.setItem('my_college_session_terminated_reason', reason);
+      } catch {
+        // ignore
+      }
+    }
     if (currentUser) {
-      await terminateUserSession(currentUser);
+      if (!reason || reason.includes('inactiva') || reason.includes('desactivada')) {
+        await terminateUserSession(currentUser);
+      } else {
+        clearCurrentSessionId();
+      }
     }
     const firstTab = getFirstAllowedModuleForRole(
       currentUser?.rol || 'superusuario',
@@ -541,9 +832,14 @@ const AppContent: React.FC = () => {
     );
     setCurrentTab(firstTab);
     setIsAuthenticated(false);
+    apiClient.setAuthToken(null);
     try {
       sessionStorage.setItem('my_college_v1_is_authenticated', 'false');
-      localStorage.setItem('my_college_v1_is_authenticated', 'false');
+      localStorage.removeItem('my_college_v1_is_authenticated');
+      localStorage.removeItem('my_college_v1_current_user');
+      sessionStorage.removeItem('my_college_v1_current_user');
+      localStorage.removeItem('my_college_v1_original_superuser');
+      sessionStorage.removeItem('my_college_v1_original_superuser');
       localStorage.removeItem('my_college_v1_selected_college_id');
       sessionStorage.removeItem('my_college_v1_selected_college_id');
       localStorage.removeItem('my_college_v1_current_tab');
@@ -586,6 +882,16 @@ const AppContent: React.FC = () => {
               // ignore
             }
             setIsAuthenticated(true);
+            addActivityLog({
+              modulo: 'Accesos',
+              accion: 'Inicio de Sesión',
+              detalle: `Acceso autorizado a la plataforma por "${userObj?.nombre || 'Usuario'}" (${userObj?.usuarioLogin || userObj?.correo || 'sin login'}) con perfil "${userObj?.rol || 'usuario'}".`,
+              colegioId: userObj?.colegioId || null,
+              usuarioId: userObj?.id,
+              usuarioNombre: userObj?.nombre,
+              usuarioCorreo: userObj?.correo,
+              usuarioRol: userObj?.rol,
+            });
             setTimeout(scrollToTop, 0);
           }}
           onOpenPublicPreenrollment={() => setIsUrlPublicFormOpen(true)}
@@ -640,29 +946,21 @@ const AppContent: React.FC = () => {
         null
       : null;
 
-  // Check if the current Administrator's college is in 'demo' operation and 1 month has elapsed
-  const isCollegeDemoExpired = (col: typeof adminManagedCollege): boolean => {
-    if (!col || col.operacion !== 'demo') return false;
-    const todayStr = new Date().toISOString().split('T')[0];
-    if (col.fechaExpiracionDemo) {
-      return todayStr >= col.fechaExpiracionDemo;
-    }
-    if (col.creadoEn) {
-      const created = new Date(col.creadoEn + 'T00:00:00');
-      if (!isNaN(created.getTime())) {
-        const exp = new Date(created);
-        exp.setMonth(exp.getMonth() + 1);
-        const expStr = exp.toISOString().split('T')[0];
-        return todayStr >= expStr;
-      }
-    }
-    return false;
-  };
+  // Check if the college is in 'demo' operation (1 or 2 months) and its status (10-day warning or expired)
+  const currentCollegeDemoStatus = getCollegeDemoStatus(currentUserCollege);
+  const adminDemoStatus = getCollegeDemoStatus(adminManagedCollege);
+
+  const isCurrentCollegeDemoExpired = Boolean(
+    currentCollegeDemoStatus?.expired &&
+      currentUser.rol !== 'superusuario' &&
+      currentUser.rol !== 'soporte' &&
+      !isSuperuserSession
+  );
 
   const isAdminDemoExpired =
     currentUser.rol === 'administrador' &&
     !isSuperuserSession &&
-    Boolean(adminManagedCollege && isCollegeDemoExpired(adminManagedCollege));
+    Boolean(adminDemoStatus?.expired);
 
   // Render main dashboard view when authenticated
   const renderCurrentView = () => {
@@ -779,6 +1077,42 @@ const AppContent: React.FC = () => {
           </div>
         );
       }
+    }
+
+    if (isCurrentCollegeDemoExpired && currentUserCollege) {
+      const durLabel = currentCollegeDemoStatus?.durationMonths === 2 ? '2 meses' : '1 mes';
+      return (
+        <div className="min-h-[70vh] flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl border-2 border-amber-300 shadow-xl max-w-lg w-full p-6 sm:p-8 text-center space-y-5 animate-in fade-in">
+            <div className="w-16 h-16 rounded-2xl bg-amber-100 text-amber-800 border border-amber-300 flex items-center justify-center mx-auto shadow-xs">
+              <svg className="w-8 h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+            </div>
+            <div className="space-y-2">
+              <span className="inline-block px-3 py-1 rounded-full bg-rose-100 text-rose-800 border border-rose-300 text-xs font-black uppercase tracking-wider">
+                Demo de {durLabel} Finalizada · Panel Bloqueado
+              </span>
+              <h2 className="font-display font-extrabold text-xl sm:text-2xl text-slate-900">
+                {currentUserCollege.nombre}
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                El periodo de prueba de <strong>{durLabel}</strong> (del{' '}
+                <strong>{currentCollegeDemoStatus?.startDate}</strong> al{' '}
+                <strong>{currentCollegeDemoStatus?.expirationDate}</strong>) ha concluido. El uso del panel se encuentra bloqueado hasta adquirir un Plan Permanente.
+              </p>
+            </div>
+            <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
+              <button
+                onClick={handleLogout}
+                className="px-6 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-sm cursor-pointer transition-colors"
+              >
+                Cerrar Sesión
+              </button>
+            </div>
+          </div>
+        </div>
+      );
     }
 
     if (isCurrentCollegeDeactivated && currentUserCollege) {
@@ -1142,6 +1476,8 @@ const AppContent: React.FC = () => {
         onNavigateTab={handleSelectTab}
         onOpenDriveScreen={() => setIsDriveScreenOpen(true)}
         onTriggerEnFila={() => handleTriggerEnFila()}
+        securityAlertCount={sentinelActiveAlertsCount}
+        sentinelEnabled={sentinelEnabled}
       />
 
       <div className="flex-1 flex min-h-0 min-w-0 overflow-hidden">
@@ -1190,6 +1526,57 @@ const AppContent: React.FC = () => {
                   </button>
                 </div>
               )}
+            {currentUserCollege &&
+              currentCollegeDemoStatus?.isExpiringSoon10Days &&
+              !currentCollegeDemoStatus.expired && (
+                <div className="mb-4 p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-amber-50 to-orange-50 border-2 border-orange-300 text-orange-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs shadow-xs">
+                  <div className="flex items-start sm:items-center gap-3">
+                    <span className="w-3 h-3 rounded-full bg-orange-600 animate-ping shrink-0 mt-1 sm:mt-0" />
+                    <div>
+                      <div className="font-extrabold text-orange-900 text-xs sm:text-sm">
+                        Alerta de Periodo de Prueba (Últimos 10 días) · Quedan{' '}
+                        {currentCollegeDemoStatus.daysRemaining}{' '}
+                        {currentCollegeDemoStatus.daysRemaining === 1 ? 'día' : 'días'}
+                      </div>
+                      <p className="text-orange-900/90 mt-0.5 leading-relaxed">
+                        Tu periodo Demo de{' '}
+                        <strong>
+                          {currentCollegeDemoStatus.durationMonths === 2 ? '2 meses' : '1 mes'}
+                        </strong>{' '}
+                        finaliza el <strong>{currentCollegeDemoStatus.expirationDate}</strong>. Una vez cumplido el tiempo, el uso del panel quedará bloqueado hasta activar un Plan Permanente.
+                      </p>
+                    </div>
+                  </div>
+                  {(currentUser.rol === 'administrador' || isSuperuserSession) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        requestDemoRenewalContact(currentUserCollege.id);
+                        setDemoContactSentFeedback(true);
+                      }}
+                      className="px-4 py-2 rounded-xl bg-[#0B2545] hover:bg-[#133B6E] text-white font-bold text-xs shrink-0 cursor-pointer transition-colors shadow-xs"
+                    >
+                      {demoContactSentFeedback || currentUserCollege.solicitudReanudacionDemoEnviada
+                        ? 'Solicitud Enviada ✓'
+                        : 'Solicitar Plan / Contactar'}
+                    </button>
+                  )}
+                </div>
+              )}
+            {persistenceWarning && (
+              <div className="mb-4 p-3.5 rounded-2xl bg-rose-50 border-2 border-rose-300 text-rose-900 flex items-center justify-between gap-3 text-xs shadow-xs">
+                <div className="font-semibold">
+                  <strong>Aviso de guardado en base de datos:</strong> {persistenceWarning}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPersistenceWarning(null)}
+                  className="px-3 py-1 rounded-lg bg-rose-700 hover:bg-rose-800 text-white font-bold text-[11px] shrink-0 cursor-pointer"
+                >
+                  Cerrar
+                </button>
+              </div>
+            )}
             {renderCurrentView()}
           </div>
         </main>
@@ -1212,8 +1599,15 @@ const AppContent: React.FC = () => {
       />
 
       <SecurityAuditModal
-        isOpen={isSecurityModalOpen && currentUser.rol === 'superusuario'}
+        isOpen={
+          isSecurityModalOpen &&
+          (currentUser.rol === 'superusuario' || currentUser.rol === 'soporte')
+        }
         onClose={() => setIsSecurityModalOpen(false)}
+        onSentinelUpdated={(activeCount, overview) => {
+          setSentinelActiveAlertsCount(activeCount);
+          if (overview) syncSentinelNotifications(overview);
+        }}
       />
 
       <PublicPreenrollmentModal
@@ -1242,7 +1636,7 @@ const AppContent: React.FC = () => {
         onRetrigger={(ids) => handleTriggerEnFila(ids)}
       />
 
-      {/* Pop Modal when 1-Month College Demo Has Finished (For College Administrator) */}
+      {/* Pop Modal when 1-Month or 2-Month College Demo Has Finished (For College Administrator) */}
       {isAdminDemoExpired && adminManagedCollege && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-xs animate-in fade-in">
           <div className="bg-white rounded-3xl shadow-2xl border-2 border-amber-400 max-w-md w-full overflow-hidden animate-in zoom-in-95 duration-200">
@@ -1251,7 +1645,8 @@ const AppContent: React.FC = () => {
                 <span className="w-3 h-3 rounded-full bg-amber-400 animate-ping shrink-0" />
                 <div>
                   <span className="text-[10px] font-black uppercase tracking-wider text-amber-300 block">
-                    Aviso de Operación · Demostración de 1 Mes
+                    Aviso de Operación · Demostración de{' '}
+                    {adminDemoStatus?.durationMonths === 2 ? '2 Meses' : '1 Mes'}
                   </span>
                   <h3 className="font-display font-extrabold text-sm sm:text-base text-white">
                     {adminManagedCollege.nombre}
@@ -1282,8 +1677,9 @@ const AppContent: React.FC = () => {
                   "Tu demostración ha finalizado, si deseas adquirir el servicio contáctanos"
                 </p>
                 <p className="text-xs text-slate-600">
-                  Periodo de demostración: <strong>{adminManagedCollege.creadoEn}</strong> al{' '}
-                  <strong>{adminManagedCollege.fechaExpiracionDemo}</strong>
+                  Periodo de demostración ({adminDemoStatus?.durationMonths === 2 ? '2 meses' : '1 mes'}):{' '}
+                  <strong>{adminDemoStatus?.startDate || adminManagedCollege.creadoEn}</strong> al{' '}
+                  <strong>{adminDemoStatus?.expirationDate || adminManagedCollege.fechaExpiracionDemo}</strong>
                 </p>
               </div>
 

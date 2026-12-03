@@ -29,6 +29,8 @@ import QRCode from 'qrcode';
 import { PublicTutorRegistrationModal } from '../components/PublicTutorRegistrationModal';
 import { User, Student } from '../types';
 import { ensureUserCredentials } from '../utils/preenrollmentHelper';
+import { SafeImage } from '../components/SafeImage';
+import { getUserAvatarFallback } from '../utils/imageUtils';
 
 interface Props {
   collegeIdFilter?: string | null;
@@ -69,6 +71,7 @@ export const TutorsModule: React.FC<Props> = ({ collegeIdFilter }) => {
       colleges.find((c) => c.id === tutor.colegioId) || activeCollege;
 
     sendEmailNotification({
+      skipBellPanel: true,
       colegioId: tutor.colegioId || effectiveCollegeId || 'col-cervantes',
       colegioNombre: assignedCol?.nombre || 'Plataforma My College',
       destinatarios: [tutor.correo],
@@ -171,7 +174,7 @@ export const TutorsModule: React.FC<Props> = ({ collegeIdFilter }) => {
           rol: 'tutor',
           colegioId: st.colegioId,
           cargo: 'Tutor / Padre de Familia',
-          avatar: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=80',
+          avatar: getUserAvatarFallback(st.tutorNombre || 'Tutor Registrado', 'tutor'),
           activo: true,
           creadoEn: new Date().toISOString().split('T')[0],
           parentesco: 'Padre / Tutor Legal',
@@ -507,9 +510,12 @@ export const TutorsModule: React.FC<Props> = ({ collegeIdFilter }) => {
                     {/* Tutor Name & Login */}
                     <td className="py-3.5 px-4">
                       <div className="flex items-center gap-3">
-                        <img
-                          src={tutor.avatar || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=80'}
+                        <SafeImage
+                          src={tutor.avatar}
                           alt={tutor.nombre}
+                          fallbackType="user"
+                          fallbackText={tutor.nombre}
+                          fallbackExtra="tutor"
                           className="w-10 h-10 rounded-xl object-cover border border-slate-200 shrink-0"
                         />
                         <div className="min-w-0">
@@ -691,9 +697,12 @@ export const TutorsModule: React.FC<Props> = ({ collegeIdFilter }) => {
             {/* Principal Tutor Details */}
             <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
               <div className="flex items-center gap-3">
-                <img
-                  src={selectedTutorModal.avatar || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=80'}
+                <SafeImage
+                  src={selectedTutorModal.avatar}
                   alt={selectedTutorModal.nombre}
+                  fallbackType="user"
+                  fallbackText={selectedTutorModal.nombre}
+                  fallbackExtra="tutor"
                   className="w-14 h-14 rounded-2xl object-cover border border-slate-200"
                 />
                 <div>

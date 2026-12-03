@@ -56,6 +56,7 @@ import {
   CafeteriaOrderStatus,
 } from '../types';
 import { DEFAULT_PLATFORM_FEE_CONFIG } from '../utils/feeCalculator';
+import { addMonthsToIsoDate, getTodayIsoDate } from '../utils/demoStatusHelper';
 import {
   loadStoredNotifications,
   saveStoredNotifications,
@@ -240,6 +241,7 @@ interface AppContextType {
       fechaPago?: string;
       metodoPago?: string;
       folioRecibo?: string;
+      cicloId?: string;
     }
   ) => void;
   billingConcepts: BillingConcept[];
@@ -343,6 +345,7 @@ interface AppContextType {
   confirmPreenrollmentPayment: (id: string, folioComprobante?: string) => void;
   assignStudentGroup: (preenrollmentId: string, grupo: string) => void;
   updateUserPassword: (userId: string, newPassword: string) => void;
+  refreshAuthenticatedBootstrap: (colegioId?: string | null) => Promise<void>;
   isSuperuserSession: boolean;
   originalSuperuser: User | null;
   switchRoleAsSuperuser: (newRole: UserRole) => void;
@@ -372,6 +375,10 @@ interface AppContextType {
     colegioId?: string | null;
     colegioNombre?: string;
     acceso?: string;
+    usuarioId?: string;
+    usuarioNombre?: string;
+    usuarioCorreo?: string;
+    usuarioRol?: UserRole;
   }) => void;
   clearActivityLogs: (dateFilter?: string) => void;
   resetToDefaults: () => void;
@@ -509,7 +516,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ? localUser
           : seedUser;
 
-      const { usuarioLogin, password, wasUpdated } = ensureUserCredentials(u, fallbackRef);
+      const serverRedactedPassword = u.password === undefined;
+      const hasExistingLogin = Boolean(String(u.usuarioLogin || '').trim());
+      const hasExistingPassword = Boolean(String(u.password || '').trim());
+
+      let usuarioLogin = String(u.usuarioLogin || '').trim();
+      let password = u.password as string;
+      let wasUpdated = false;
+
+      if (!hasExistingLogin || (!serverRedactedPassword && !hasExistingPassword)) {
+        const ensured = ensureUserCredentials(
+          {
+            ...u,
+            password: serverRedactedPassword ? 'placeholder-skip-gen' : u.password,
+          },
+          fallbackRef
+        );
+        if (!hasExistingLogin) {
+          usuarioLogin = ensured.usuarioLogin;
+          wasUpdated = true;
+        }
+        if (!serverRedactedPassword && !hasExistingPassword) {
+          password = ensured.password;
+          wasUpdated = true;
+        }
+      }
 
       const isTrueSuperuser =
         seedUser?.rol === 'superusuario' ||
@@ -540,19 +571,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (
         persistToDb &&
         (wasUpdated ||
-          u.usuarioLogin !== usuarioLogin ||
-          u.password !== password ||
           u.colegioId !== normalizedColegioId ||
           u.rol !== normalizedRole ||
           u.activo !== resolvedActivo)
       ) {
-        apiClient.updateUser(u.id, {
+        const dbPatch: Record<string, any> = {
           rol: normalizedRole,
-          usuarioLogin,
-          password,
           colegioId: normalizedColegioId,
           activo: resolvedActivo,
-        });
+        };
+        if (!hasExistingLogin && usuarioLogin) dbPatch.usuarioLogin = usuarioLogin;
+        if (!serverRedactedPassword && !hasExistingPassword && password) dbPatch.password = password;
+        apiClient.updateUser(u.id, dbPatch);
       }
 
       const resolvedAvatar =
@@ -568,7 +598,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         rol: normalizedRole,
         colegioId: normalizedColegioId,
         usuarioLogin,
-        password,
+        password: serverRedactedPassword ? (undefined as any) : password,
         activo: resolvedActivo,
       };
     });
@@ -996,12 +1026,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  useEffect(() => {
+  const refreshAuthenticatedBootstrap = async (colegioId?: string | null) => {
+    if (!apiClient.getAuthToken()) return;
     refreshDbStatus();
-    apiClient.getBootstrapData().then((resp) => {
-      if (resp && resp.source === 'mongodb' && resp.data) {
-        if (resp.data.colleges?.length) {
-          setColleges((prevLocal) => {
+    const resp = await apiClient.getBootstrapData(colegioId);
+    if (resp && resp.source === 'mongodb' && resp.data) {
+      if (resp.data.colleges?.length) {
+        setColleges((prevLocal) => {
             const localMap = new Map(prevLocal.map((c) => [c.id, c]));
             const merged = resp.data.colleges.map((remoteCol: College) => {
               const localCol = localMap.get(remoteCol.id);
@@ -1039,25 +1070,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const localMap = new Map(prevLocal.map((s) => [s.id, s]));
             return resp.data.students.map((remoteSt: Student) => {
               const localSt = localMap.get(remoteSt.id);
-              const { usuarioLogin, password, wasUpdated } = ensureStudentCredentials({
-                id: remoteSt.id,
-                nombre: remoteSt.nombre,
-                apellidos: remoteSt.apellidos,
-                matricula: remoteSt.matricula,
-                usuarioLogin: remoteSt.usuarioLogin || localSt?.usuarioLogin,
-                password: remoteSt.password || localSt?.password,
-              });
-              if (
-                wasUpdated ||
-                remoteSt.usuarioLogin !== usuarioLogin ||
-                remoteSt.password !== password
-              ) {
-                apiClient.updateStudent(remoteSt.id, { usuarioLogin, password });
-              }
+              const resolvedLogin = remoteSt.usuarioLogin || localSt?.usuarioLogin || '';
+              const resolvedPass =
+                remoteSt.password !== undefined ? remoteSt.password : (undefined as any);
               return {
                 ...remoteSt,
-                usuarioLogin,
-                password,
+                usuarioLogin: resolvedLogin,
+                password: resolvedPass,
                 campusId: remoteSt.campusId || localSt?.campusId,
                 cicloId: remoteSt.cicloId || localSt?.cicloId,
                 docenteId: remoteSt.docenteId || localSt?.docenteId,
@@ -1428,37 +1447,73 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           saveState('cafeteria_orders', resp.data.cafeteriaOrders);
         }
       }
-    });
+  };
+
+  useEffect(() => {
+    if (apiClient.getAuthToken()) {
+      refreshAuthenticatedBootstrap();
+    } else {
+      apiClient.getPublicColleges().then((cols) => {
+        if (Array.isArray(cols) && cols.length > 0) {
+          setColleges((prevLocal) => {
+            const localMap = new Map(prevLocal.map((c) => [c.id, c]));
+            return cols.map((remoteCol: any) => ({
+              ...(localMap.get(remoteCol.id) || {}),
+              ...remoteCol,
+            }));
+          });
+        }
+      });
+      apiClient.getPreenrollmentConfigsPublic().then((cfgs) => {
+        if (Array.isArray(cfgs) && cfgs.length > 0) {
+          const cfgMap: Record<string, PreenrollmentCollegeConfig> = {};
+          cfgs.forEach((c: any) => {
+            if (c?.colegioId) cfgMap[c.colegioId] = c;
+          });
+          if (Object.keys(cfgMap).length > 0) {
+            setPreenrollmentConfigs((prev) => ({ ...prev, ...cfgMap }));
+          }
+        }
+      });
+    }
   }, []);
 
-  // Active current logged-in user: default is Superadmin!
+  // Active current logged-in user: unprivileged placeholder until authenticated with a server token
   const [currentUser, setCurrentUserState] = useState<User>(() => {
-    const savedUser = loadState<User | null>('current_user', null);
-    if (savedUser && savedUser.id) {
-      const matched =
-        users.find((u) => u.id === savedUser.id) ||
-        INITIAL_USERS.find((u) => u.id === savedUser.id);
-      const baseUser = matched ? { ...matched, ...savedUser } : savedUser;
-      const isSuperuserAccount =
-        savedUser.id.startsWith('usr-super') ||
-        matched?.rol === 'superusuario' ||
-        savedUser.correo === 'superadmin@mycollege.edu' ||
-        savedUser.correo === 'mariana.villarreal@mycollege.edu';
-      const effectiveRole: UserRole = isSuperuserAccount ? 'superusuario' : baseUser.rol;
-      return {
-        ...baseUser,
-        rol: effectiveRole,
-        cargo:
-          effectiveRole === 'superusuario'
-            ? matched?.cargo || 'Superadministrador Maestro de Plataforma'
-            : baseUser.cargo,
-        colegioId:
-          effectiveRole === 'superusuario' || effectiveRole === 'soporte'
-            ? null
-            : baseUser.colegioId,
-      };
+    if (apiClient.getAuthToken()) {
+      const savedUser = loadState<User | null>('current_user', null);
+      if (savedUser && savedUser.id) {
+        const matched =
+          users.find((u) => u.id === savedUser.id) ||
+          INITIAL_USERS.find((u) => u.id === savedUser.id);
+        const baseUser = matched ? { ...matched, ...savedUser } : savedUser;
+        const effectiveRole: UserRole =
+          baseUser.rol === 'superusuario' ? 'superusuario' : baseUser.rol;
+        return {
+          ...baseUser,
+          rol: effectiveRole,
+          cargo:
+            effectiveRole === 'superusuario'
+              ? matched?.cargo || 'Superadministrador Maestro de Plataforma'
+              : baseUser.cargo,
+          colegioId:
+            effectiveRole === 'superusuario' || effectiveRole === 'soporte'
+              ? null
+              : baseUser.colegioId,
+        };
+      }
     }
-    return users.find((u) => u.rol === 'superusuario') || INITIAL_USERS[0];
+    return {
+      id: 'anon-guest',
+      nombre: 'Invitado',
+      correo: '',
+      rol: 'tutor' as const,
+      colegioId: null,
+      cargo: 'Visitante',
+      avatar: '',
+      activo: false,
+      creadoEn: '',
+    };
   });
 
   const setCurrentUser: React.Dispatch<React.SetStateAction<User>> = (value) => {
@@ -1472,18 +1527,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
-  // Track original superuser ONLY when the logged-in user is the superusuario account
+  // Track original superuser ONLY when the currently authenticated session belongs to superusuario
   const [originalSuperuser, setOriginalSuperuser] = useState<User | null>(() => {
+    if (!apiClient.getAuthToken()) return null;
     const savedUser = loadState<User | null>('current_user', null);
     if (savedUser && savedUser.rol === 'superusuario') {
       return savedUser;
     }
     const savedOriginal = loadState<User | null>('original_superuser', null);
-    if (savedUser && savedOriginal && savedUser.id === savedOriginal.id) {
+    if (savedUser && savedOriginal && savedUser.id === savedOriginal.id && savedOriginal.rol === 'superusuario') {
       return savedOriginal;
-    }
-    if (!savedUser) {
-      return INITIAL_USERS.find((u) => u.rol === 'superusuario') || INITIAL_USERS[0];
     }
     return null;
   });
@@ -1928,7 +1981,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const sendEmailNotification = (params: SendNotificationParams): EmailNotification => {
     const created = dispatchSystemEmailNotification(params);
-    setEmailNotifications((prev) => [created, ...prev]);
+    if (!params.skipBellPanel) {
+      setEmailNotifications((prev) =>
+        prev.some((n) => n.id === created.id) ? prev : [created, ...prev]
+      );
+    }
     return created;
   };
 
@@ -1963,10 +2020,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     colegioId?: string | null;
     colegioNombre?: string;
     acceso?: string;
+    usuarioId?: string;
+    usuarioNombre?: string;
+    usuarioCorreo?: string;
+    usuarioRol?: UserRole;
   }) => {
     const now = new Date();
     const fecha = now.toISOString().split('T')[0];
     const hora = now.toTimeString().split(' ')[0];
+    const actorRol = params.usuarioRol || currentUser?.rol || 'superusuario';
     const targetColId =
       params.colegioId !== undefined
         ? params.colegioId
@@ -1976,7 +2038,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       params.acceso ||
       (targetColObj
         ? targetColObj.nombre
-        : currentUser?.rol === 'superusuario'
+        : actorRol === 'superusuario' || actorRol === 'soporte'
         ? 'Panel General Multi-Colegio'
         : 'Portal Escolar');
 
@@ -1984,10 +2046,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       id: 'log-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6),
       fecha,
       hora,
-      usuarioId: currentUser?.id || 'sistema',
-      usuarioNombre: currentUser?.nombre || 'Usuario del Sistema',
-      usuarioCorreo: currentUser?.correo || 'sistema@mycollege.edu.mx',
-      usuarioRol: currentUser?.rol || 'superusuario',
+      usuarioId: params.usuarioId || currentUser?.id || 'sistema',
+      usuarioNombre: params.usuarioNombre || currentUser?.nombre || 'Usuario del Sistema',
+      usuarioCorreo: params.usuarioCorreo || currentUser?.correo || 'sistema@mycollege.edu.mx',
+      usuarioRol: actorRol,
       acceso: accesoLabel,
       modulo: params.modulo,
       accion: params.accion,
@@ -2036,6 +2098,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     window.addEventListener('storage', handleStorageSync);
 
     const pollInterval = setInterval(async () => {
+      if (!apiClient.getAuthToken()) return;
       const remote = await apiClient.getSupportAccessRequests();
       if (remote && typeof remote === 'object') {
         setSupportAccessRequests((prev) => {
@@ -2204,11 +2267,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const switchRoleAsSuperuser = (newRole: UserRole) => {
+    if (!apiClient.getAuthToken()) return;
     const base =
-      originalSuperuser ||
-      (currentUser.rol === 'superusuario'
+      originalSuperuser?.rol === 'superusuario'
+        ? originalSuperuser
+        : currentUser?.rol === 'superusuario'
         ? currentUser
-        : INITIAL_USERS.find((u) => u.rol === 'superusuario') || INITIAL_USERS[0]);
+        : null;
+    if (!base) return;
 
     if (!originalSuperuser) {
       setOriginalSuperuser(base);
@@ -2270,11 +2336,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const resetRoleToSuperuser = () => {
+    if (!apiClient.getAuthToken()) return;
     const base =
-      originalSuperuser ||
-      (currentUser.rol === 'superusuario'
+      originalSuperuser?.rol === 'superusuario'
+        ? originalSuperuser
+        : currentUser?.rol === 'superusuario'
         ? currentUser
-        : INITIAL_USERS.find((u) => u.rol === 'superusuario') || INITIAL_USERS[0]);
+        : null;
+    if (!base) return;
 
     setCurrentUser({
       ...base,
@@ -2339,15 +2408,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ? rawAdminPass
         : generateRandomPassword();
 
-    const createdDateObj = new Date();
-    const createdDateStr = createdDateObj.toISOString().split('T')[0];
+    const createdDateStr = getTodayIsoDate();
     const operacionType: College['operacion'] = collegeData.operacion || 'plan';
+    const demoDurationMonths: 1 | 2 =
+      operacionType === 'demo' && collegeData.demoDuracionMeses === 2 ? 2 : 1;
 
     let calculatedExpiration = collegeData.fechaExpiracionDemo || '';
     if (operacionType === 'demo' && !calculatedExpiration) {
-      const expDate = new Date(createdDateObj);
-      expDate.setMonth(expDate.getMonth() + 1);
-      calculatedExpiration = expDate.toISOString().split('T')[0];
+      calculatedExpiration = addMonthsToIsoDate(createdDateStr, demoDurationMonths);
     }
 
     const initialModoSoporte = Boolean(collegeData.modoSoporteActivo);
@@ -2387,6 +2455,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       estadoPago: collegeData.estadoPago || 'al_corriente',
       plan: collegeData.plan || 'Estándar',
       operacion: operacionType,
+      demoDuracionMeses: demoDurationMonths,
       fechaExpiracionDemo: operacionType === 'demo' ? calculatedExpiration : '',
       modoSoporteActivo: initialModoSoporte,
       modoSoporteDesactivadoPermanentemente: !initialModoSoporte,
@@ -2466,8 +2535,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     apiClient.createUser(newAdminUser);
     apiClient.updatePreenrollmentConfig(collegeId, emptyPreenrollmentConfig);
 
-    // Send official email notification with credentials strictly to the administrator user involved
+    // Send official email notification with credentials strictly via SMTP without adding to Bell Panel
     sendEmailNotification({
+      skipBellPanel: true,
       colegioId: collegeId,
       colegioNombre: newCollege.nombre,
       destinatarios: [adminUserData.correo],
@@ -2518,13 +2588,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }
 
-    // Si cambia operacion a 'demo' y no tenía fecha de expiración, calcular 1 mes a partir de creadoEn
-    if (safeUpdates.operacion === 'demo' && !safeUpdates.fechaExpiracionDemo && !col?.fechaExpiracionDemo) {
-      const baseDate = col?.creadoEn ? new Date(col.creadoEn + 'T00:00:00') : new Date();
-      const exp = new Date(isNaN(baseDate.getTime()) ? Date.now() : baseDate.getTime());
-      exp.setMonth(exp.getMonth() + 1);
-      safeUpdates.fechaExpiracionDemo = exp.toISOString().split('T')[0];
+    // Si cambia operacion a 'demo' (1 o 2 meses), calcular fechaExpiracionDemo a partir de creadoEn
+    const targetOp = safeUpdates.operacion ?? col?.operacion;
+    if (targetOp === 'demo') {
+      const resolvedMonths: 1 | 2 =
+        safeUpdates.demoDuracionMeses === 2
+          ? 2
+          : safeUpdates.demoDuracionMeses === 1
+          ? 1
+          : col?.demoDuracionMeses === 2
+          ? 2
+          : 1;
+      safeUpdates.demoDuracionMeses = resolvedMonths;
+      if (
+        !safeUpdates.fechaExpiracionDemo &&
+        (!col?.fechaExpiracionDemo ||
+          (safeUpdates.demoDuracionMeses !== undefined &&
+            safeUpdates.demoDuracionMeses !== (col?.demoDuracionMeses === 2 ? 2 : 1)))
+      ) {
+        safeUpdates.fechaExpiracionDemo = addMonthsToIsoDate(col?.creadoEn, resolvedMonths);
+      }
     } else if (safeUpdates.operacion === 'plan') {
+      safeUpdates.demoDuracionMeses = 1;
       safeUpdates.fechaExpiracionDemo = '';
       safeUpdates.solicitudReanudacionDemoEnviada = false;
       if (safeUpdates.montoMensual === undefined && (!col?.montoMensual || col.montoMensual <= 0)) {
@@ -2614,6 +2699,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const whatsappPhone = col.telefono || adminUser?.telefono || 'Sin teléfono registrado';
 
+    const demoDurationLabel = col.demoDuracionMeses === 2 ? '2 meses' : '1 mes';
+
     // Enviar aviso/notificación oficial por Correo, WhatsApp y Plataforma a Soporte y Superadmin
     sendEmailNotification({
       colegioId: 'global',
@@ -2624,7 +2711,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       asunto: `[Aviso Urgente · Correo, WhatsApp y Plataforma] Solicitud para Reanudar Inscripción / Adquirir Servicio - ${col.nombre}`,
       cuerpo:
         `AVISO MULTICANAL (CORREO ELECTRÓNICO · WHATSAPP · PLATAFORMA MY COLLEGE)\n\n` +
-        `La demostración de 1 mes del colegio "${col.nombre}" (${col.codigoCCT}) ha finalizado y su Administrador ha solicitado contacto para adquirir el servicio y reanudar la inscripción.\n\n` +
+        `La demostración de ${demoDurationLabel} del colegio "${col.nombre}" (${col.codigoCCT}) ha finalizado y su Administrador ha solicitado contacto para adquirir el servicio y reanudar la inscripción.\n\n` +
         `=== DATOS DE CONTACTO DE LA INSTITUCIÓN ===\n` +
         `• Colegio: ${col.nombre}\n` +
         `• Clave CCT: ${col.codigoCCT || 'N/A'}\n` +
@@ -2653,7 +2740,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addActivityLog({
       modulo: 'Demostración / Suscripción de Colegio',
       accion: 'Solicitud para Adquirir Servicio y Reanudar Inscripción (Demo Finalizada)',
-      detalle: `El Administrador "${adminUser?.nombre || col.director}" del colegio "${col.nombre}" solicitó contacto para reanudar la inscripción tras finalizar su mes de demostración. Se envió aviso por correo, WhatsApp y plataforma a Soporte y Superusuario.`,
+      detalle: `El Administrador "${adminUser?.nombre || col.director}" del colegio "${col.nombre}" solicitó contacto para reanudar la inscripción tras finalizar su periodo de demostración (${demoDurationLabel}). Se envió aviso por correo, WhatsApp y plataforma a Soporte y Superusuario.`,
       colegioId: null,
       colegioNombre: col.nombre,
     });
@@ -3119,13 +3206,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ? null
       : userData.colegioId || activeCollege?.id || selectedCollegeId || colleges[0]?.id || null;
 
+    const resolvedRole: UserRole =
+      String(userData.rol || '').toLowerCase().includes('soporte') &&
+      userData.rol !== 'superusuario'
+        ? 'soporte'
+        : userData.rol;
+
     const newUser: User = {
       ...userData,
-      rol:
-        String(userData.rol || '').toLowerCase().includes('soporte') &&
-        userData.rol !== 'superusuario'
-          ? 'soporte'
-          : userData.rol,
+      rol: resolvedRole,
       id: 'usr-' + Date.now() + '-' + Math.floor(100 + Math.random() * 900),
       colegioId: resolvedCollegeId,
       usuarioLogin: generatedUsername,
@@ -3135,10 +3224,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       avatar:
         userData.avatar && !userData.avatar.includes('images.unsplash.com')
           ? userData.avatar
-          : (resolvedCollegeId
-              ? colleges.find((c) => c.id === resolvedCollegeId)?.escudoUrl
-              : '') ||
-            'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=80',
+          : resolvedRole === 'alumno'
+          ? getStudentAvatarFallback(userData.nombre)
+          : getUserAvatarFallback(userData.nombre, resolvedRole),
     };
     setUsers((prev) => [newUser, ...prev]);
     apiClient.createUser(newUser);
@@ -3149,6 +3237,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     if (newUser.correo && !options?.skipWelcomeEmail) {
       sendEmailNotification({
+        skipBellPanel: true,
         colegioId: newUser.colegioId || 'global',
         colegioNombre: assignedCol?.nombre || 'My College Plataforma Global',
         destinatarios: [newUser.correo],
@@ -3705,6 +3794,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       if (newTeacherUser.correo) {
         sendEmailNotification({
+          skipBellPanel: true,
           colegioId: newTeacher.colegioId,
           colegioNombre: assignedCol?.nombre || 'My College',
           destinatarios: [newTeacherUser.correo],
@@ -4358,12 +4448,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     data: Omit<GroupWeekSchedule, 'id' | 'actualizadoEn'> & { id?: string }
   ): GroupWeekSchedule => {
     const nowDate = new Date().toISOString().split('T')[0];
+    const activeCycle =
+      schoolCycles.find((c) => c.colegioId === data.colegioId && c.activo) ||
+      schoolCycles.find((c) => c.colegioId === data.colegioId);
+    const resolvedCicloId = data.cicloId || activeCycle?.id;
     let savedItem: GroupWeekSchedule | null = null;
     setGroupSchedules((prev) => {
       const existingIndex = prev.findIndex(
         (s) =>
           (data.id && s.id === data.id) ||
           (s.colegioId === data.colegioId &&
+            (!resolvedCicloId || !s.cicloId || s.cicloId === resolvedCicloId) &&
             (!data.nivel || !s.nivel || s.nivel === data.nivel) &&
             s.grado === data.grado &&
             s.grupo === data.grupo &&
@@ -4373,6 +4468,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const updated: GroupWeekSchedule = {
           ...prev[existingIndex],
           ...data,
+          cicloId: resolvedCicloId,
           id: prev[existingIndex].id,
           actualizadoEn: nowDate,
         };
@@ -4384,6 +4480,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } else {
         const created: GroupWeekSchedule = {
           ...data,
+          cicloId: resolvedCicloId,
           id: data.id || 'sch-' + Date.now() + '-' + Math.random().toString(36).substring(2, 5),
           actualizadoEn: nowDate,
         };
@@ -5056,6 +5153,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       fechaPago?: string;
       metodoPago?: string;
       folioRecibo?: string;
+      cicloId?: string;
     }
   ) => {
     if (pagado) {
@@ -5068,6 +5166,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
       apiClient.updateStudent(estudianteId, { estatus: 'activo' });
     }
+    const resolvedCicloId =
+      details?.cicloId ||
+      schoolCycles.find((c) => c.colegioId === colegioId && c.activo)?.id;
     setMonthlyTuitions((prev) => {
       const existing = prev.find(
         (m) => m.colegioId === colegioId && m.estudianteId === estudianteId && m.mesClave === mesClave
@@ -5076,6 +5177,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (existing) {
         const updatedRec: MonthlyTuitionRecord = {
           ...existing,
+          cicloId: existing.cicloId || resolvedCicloId,
           pagado,
           montoColegiatura,
           fechaPago: pagado
@@ -5096,6 +5198,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const newRec: MonthlyTuitionRecord = {
           id: `tui-${mesClave}-${estudianteId}-${Date.now()}`,
           colegioId,
+          cicloId: resolvedCicloId,
           estudianteId,
           mesClave,
           mesEtiqueta,
@@ -5700,6 +5803,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
         fetch(`/api/grades/clear-college/${encodeURIComponent(colId)}`, {
           method: 'DELETE',
+          headers: apiClient.getAuthHeaders(),
         }).catch(() => {});
       } else {
         // Poner en 0 la calificación de este periodo eliminado en las boletas y borrar el registro si queda todo en 0
@@ -6178,8 +6282,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const addNotice = (data: Omit<Notice, 'id'>) => {
+    const defaultCycleId =
+      data.cicloId ||
+      schoolCycles.find(
+        (c) => (data.colegioId === 'todos' || c.colegioId === data.colegioId) && c.activo
+      )?.id;
     const newNotice: Notice = {
       ...data,
+      cicloId: defaultCycleId,
       id: 'not-' + Date.now(),
     };
     setNotices((prev) => {
@@ -6450,8 +6560,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const addAttendanceRecord = (record: Omit<AttendanceRecord, 'id' | 'timestamp'>): AttendanceRecord => {
+    const defaultCycleId =
+      record.cicloId ||
+      schoolCycles.find((c) => c.colegioId === record.colegioId && c.activo)?.id;
     const newRecord: AttendanceRecord = {
       ...record,
+      cicloId: defaultCycleId,
       id: 'att-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6),
       timestamp: Date.now(),
     };
@@ -6671,7 +6785,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       rol: 'alumno',
       colegioId: req.colegioId,
       cargo: `Alumno (${req.grado})`,
-      avatar: newStudent.foto || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=80',
+      avatar: newStudent.foto || getStudentAvatarFallback(req.alumnoNombreCompleto, req.grado),
       activo: true,
       creadoEn: new Date().toISOString().split('T')[0],
       estudianteId: newStudentId,
@@ -6698,6 +6812,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     // 6. Dispatch Official Email Notification strictly to Tutor & Student with admission confirmation and credentials
     sendEmailNotification({
+      skipBellPanel: true,
       colegioId: req.colegioId,
       colegioNombre: req.colegioNombre,
       destinatarios: [req.tutorCorreo],
@@ -7319,6 +7434,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         confirmPreenrollmentPayment,
         assignStudentGroup,
         updateUserPassword,
+        refreshAuthenticatedBootstrap,
         isSuperuserSession,
         originalSuperuser,
         switchRoleAsSuperuser,

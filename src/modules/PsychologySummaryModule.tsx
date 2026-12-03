@@ -204,24 +204,6 @@ export const PsychologySummaryModule: React.FC<Props> = ({ onNavigateTab }) => {
           <HeartHandshake className="w-4 h-4" style={{ color: goldColor }} />
           <span>Gestionar Expedientes Clínicos</span>
         </button>
-        <button
-          type="button"
-          onClick={() => onNavigateTab('incidencias')}
-          className="flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs text-white shadow-sm transition-all cursor-pointer"
-          style={{ backgroundColor: primaryColor }}
-        >
-          <ShieldAlert className="w-4 h-4" style={{ color: goldColor }} />
-          <span>Incidencias y Conducta</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => onNavigateTab('estudiantes')}
-          className="flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs shadow-sm transition-all cursor-pointer"
-          style={{ backgroundColor: goldColor, color: primaryColor }}
-        >
-          <Users className="w-4 h-4" />
-          <span>Directorio de Alumnos</span>
-        </button>
       </div>
 
       {/* 4 Main KPI Cards for Psychologist */}

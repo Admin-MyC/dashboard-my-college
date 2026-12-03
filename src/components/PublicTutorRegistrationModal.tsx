@@ -21,6 +21,8 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { Student, TutorSecondParent, User as UserType } from '../types';
+import { apiClient } from '../services/apiClient';
+import { getUserAvatarFallback } from '../utils/imageUtils';
 
 interface Props {
   isOpen: boolean;
@@ -116,8 +118,8 @@ export const PublicTutorRegistrationModal: React.FC<Props> = ({
 
   if (!isOpen) return null;
 
-  // Search CURP in students database
-  const handleSearchCurp = (e: React.FormEvent) => {
+  // Search CURP in students database (uses public rate-limited endpoint when unauthenticated)
+  const handleSearchCurp = async (e: React.FormEvent) => {
     e.preventDefault();
     setSearchFeedback(null);
 
@@ -132,19 +134,33 @@ export const PublicTutorRegistrationModal: React.FC<Props> = ({
       .filter((c) => c.length >= 6);
 
     const matches: Student[] = [];
-    curps.forEach((curp) => {
-      const found = students.filter(
-        (s) =>
-          s.colegioId === selectedCollegeId &&
-          s.curp &&
-          s.curp.toUpperCase().includes(curp)
-      );
-      found.forEach((st) => {
-        if (!matches.some((m) => m.id === st.id)) {
-          matches.push(st);
+
+    if (!apiClient.getAuthToken()) {
+      for (const curp of curps) {
+        if (curp.length < 10) {
+          setSearchFeedback('Por seguridad, ingresa la CURP completa (mínimo 10 caracteres).');
+          return;
         }
+        const res = await apiClient.lookupStudentCurpPublic(selectedCollegeId, curp);
+        if (res.found && res.student && !matches.some((m) => m.id === res.student.id)) {
+          matches.push(res.student);
+        }
+      }
+    } else {
+      curps.forEach((curp) => {
+        const found = students.filter(
+          (s) =>
+            s.colegioId === selectedCollegeId &&
+            s.curp &&
+            s.curp.toUpperCase().includes(curp)
+        );
+        found.forEach((st) => {
+          if (!matches.some((m) => m.id === st.id)) {
+            matches.push(st);
+          }
+        });
       });
-    });
+    }
 
     setSearchedStudents(matches);
     if (matches.length > 0) {
@@ -184,8 +200,29 @@ export const PublicTutorRegistrationModal: React.FC<Props> = ({
           }
         : undefined;
 
-      const matchedStudents = students.filter((s) => selectedStudentIds.includes(s.id));
-      const curpsAsociadas = matchedStudents.map((s) => s.curp?.toUpperCase()).filter(Boolean);
+      const sourcePool = searchedStudents.length > 0 ? searchedStudents : students;
+      const matchedStudents = sourcePool.filter((s) => selectedStudentIds.includes(s.id));
+      const curpsAsociadas = matchedStudents.map((s) => s.curp?.toUpperCase()).filter(Boolean) as string[];
+
+      if (!apiClient.getAuthToken()) {
+        const regResult = await apiClient.registerTutorPublic({
+          colegioId: selectedCollegeId,
+          nombre: tutorFullName,
+          correo: correo.trim(),
+          telefono: telefono.trim(),
+          parentesco,
+          password: suggestedPassword,
+          studentCurps: curpsAsociadas,
+        });
+        if (!regResult.success || !regResult.user) {
+          alert(regResult.error || 'No se pudo completar el registro en el servidor.');
+          return;
+        }
+        setCreatedUser(regResult.user);
+        setGeneratedPassword(suggestedPassword);
+        if (onRegisteredSuccess) onRegisteredSuccess(regResult.user);
+        return;
+      }
 
       const newTutorUser: UserType = {
         id: 'usr-tutor-qr-' + Date.now(),
@@ -196,7 +233,7 @@ export const PublicTutorRegistrationModal: React.FC<Props> = ({
         rol: 'tutor',
         colegioId: selectedCollegeId,
         cargo: `Tutor Legal (${parentesco})`,
-        avatar: 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&w=150&q=80',
+        avatar: getUserAvatarFallback(tutorFullName, 'tutor'),
         telefono: telefono.trim(),
         activo: true,
         creadoEn: new Date().toISOString().split('T')[0],
@@ -242,6 +279,7 @@ export const PublicTutorRegistrationModal: React.FC<Props> = ({
         `Recordatorio importante de seguridad: Una vez que ingrese a ${officialDomain}, vaya al apartado de "Mi Perfil" y cambie su contraseña por una personalizada.`;
 
       sendEmailNotification({
+        skipBellPanel: true,
         colegioId: selectedCollegeId,
         colegioNombre: college?.nombre || 'My College',
         destinatarios: [correo.trim()],

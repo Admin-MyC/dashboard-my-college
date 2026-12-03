@@ -1,4 +1,5 @@
 import { EmailNotification, Student, SYSTEM_NOTIFICATION_EMAIL, User, UserRole } from '../types';
+import { getAuthHeaders } from './apiClient';
 
 const STORAGE_KEY = 'my_college_notifications_v1';
 
@@ -120,6 +121,9 @@ export const saveStoredNotifications = (notifs: EmailNotification[]) => {
 };
 
 export interface SendNotificationParams {
+  id?: string;
+  skipRemoteEmail?: boolean;
+  skipBellPanel?: boolean;
   colegioId: string | null;
   colegioNombre?: string;
   destinatarios: string[];
@@ -131,6 +135,23 @@ export interface SendNotificationParams {
   prioridad?: 'normal' | 'alta' | 'urgente';
   cuerpoHtml?: string;
 }
+
+export const isRoutineAccessOrUserCreationNotification = (
+  notif: Pick<EmailNotification, 'id' | 'asunto'>
+): boolean => {
+  if (!notif) return false;
+  if (String(notif.id || '').startsWith('sentinel-')) return false;
+  const subject = String(notif.asunto || '').toLowerCase();
+  return (
+    subject.includes('alta de usuario') ||
+    subject.includes('alta de institución') ||
+    subject.includes('envío de credenciales') ||
+    subject.includes('credenciales de acceso oficial') ||
+    subject.includes('credenciales oficiales de acceso') ||
+    subject.includes('inicio de sesión') ||
+    subject.includes('intentos repetidos de acceso concurrente')
+  );
+};
 
 /**
  * Determina si una notificación de la campanita involucra directamente al usuario actual y a su perfil/rol activo.
@@ -146,6 +167,7 @@ export const isNotificationForUser = (
   activeCollegeId?: string | null
 ): boolean => {
   if (!user) return false;
+  if (isRoutineAccessOrUserCreationNotification(notif)) return false;
 
   const userEmail = (user.correo || '').trim().toLowerCase();
   const userLogin = (user.usuarioLogin || '').trim().toLowerCase();
@@ -227,11 +249,11 @@ export const isNotificationForUser = (
     );
   });
 
-  // 3. Si la notificación es un aviso global operativo dirigido a Soporte / Superusuario (ej. Solicitud para Reanudar Inscripción tras finalizar Demo), mostrar a cualquier usuario con ese perfil activo
+  // 3. Si la notificación es un aviso global operativo dirigido a Soporte / Superusuario, mostrar solo si rolesDestino incluye explícitamente el perfil activo
   if (
     notif.colegioId === 'global' &&
     (userRole === 'superusuario' || userRole === 'soporte') &&
-    (roles.includes(userRole) || roles.includes('superusuario') || roles.includes('soporte'))
+    roles.includes(userRole)
   ) {
     return true;
   }
@@ -461,8 +483,11 @@ export const dispatchSystemEmailNotification = (
     ).values()
   );
 
+  const targetId =
+    params.id || 'notif-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6);
+
   const newNotification: EmailNotification = {
-    id: 'notif-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6),
+    id: targetId,
     colegioId: params.colegioId,
     colegioNombre,
     remitente: SYSTEM_NOTIFICATION_EMAIL,
@@ -481,12 +506,17 @@ export const dispatchSystemEmailNotification = (
     estatusEntrega: 'entregado',
   };
 
-  const current = loadStoredNotifications();
-  const updated = [newNotification, ...current];
-  saveStoredNotifications(updated);
+  if (!params.skipBellPanel) {
+    const current = loadStoredNotifications();
+    const alreadyExists = current.some((n) => n.id === targetId);
+    const updated = alreadyExists ? current : [newNotification, ...current];
+    if (!alreadyExists) {
+      saveStoredNotifications(updated);
+    }
+  }
 
   // Trigger real server-side SMTP email dispatch only for external deliverable email addresses
-  if (typeof window !== 'undefined' && newNotification.destinatarios.length > 0) {
+  if (!params.skipRemoteEmail && typeof window !== 'undefined' && newNotification.destinatarios.length > 0) {
     const externalRecipients = newNotification.destinatarios.filter((addr) => {
       const lower = (addr || '').trim().toLowerCase();
       if (!lower || !lower.includes('@')) return false;
@@ -511,7 +541,7 @@ export const dispatchSystemEmailNotification = (
         recentEmailDispatchGuard.set(dedupeKey, nowTs);
         fetch('/api/notifications/send-email', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             to: externalRecipients,
             subject: newNotification.asunto,
@@ -526,13 +556,15 @@ export const dispatchSystemEmailNotification = (
     }
   }
 
-  // Broadcast event across tabs
-  try {
-    const bc = new BroadcastChannel('mycollege_notifications_channel');
-    bc.postMessage({ type: 'NEW_NOTIFICATION', notification: newNotification });
-    bc.close();
-  } catch {
-    // ignore
+  // Broadcast event across tabs only when notification belongs to Bell Panel
+  if (!params.skipBellPanel) {
+    try {
+      const bc = new BroadcastChannel('mycollege_notifications_channel');
+      bc.postMessage({ type: 'NEW_NOTIFICATION', notification: newNotification });
+      bc.close();
+    } catch {
+      // ignore
+    }
   }
 
   return newNotification;

@@ -281,31 +281,6 @@ export const TutorStudentsModule: React.FC<Props> = ({
 
         {linkedStudents.length > 0 && (
           <div className="flex flex-wrap items-center gap-3 w-full md:w-auto shrink-0">
-            {onTriggerEnFila && isTutorCollegeDriveEnabled && (() => {
-              const anyValidatedInDrive = linkedStudents.some((st) =>
-                drivePickupQueue.some(
-                  (q) => q.estudianteId === st.id && q.estado === 'en_fila'
-                )
-              );
-              return (
-                <button
-                  type="button"
-                  onClick={() => onTriggerEnFila()}
-                  className={`hidden md:flex items-center gap-2 px-5 py-3 rounded-2xl font-black text-xs sm:text-sm shadow-lg border-2 transition-all cursor-pointer ${
-                    anyValidatedInDrive
-                      ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 border-emerald-200 ring-2 ring-emerald-300/60'
-                      : 'bg-amber-400 hover:bg-amber-300 text-slate-950 border-amber-200'
-                  }`}
-                >
-                  <Car className="w-5 h-5" />
-                  <span>
-                    {anyValidatedInDrive
-                      ? '✓ En Fila (Listo para Recoger en Escuela)'
-                      : 'En Fila (Recoger en Escuela)'}
-                  </span>
-                </button>
-              );
-            })()}
             <div className="bg-white/15 backdrop-blur-md px-4 py-2.5 sm:px-5 sm:py-3 rounded-2xl border border-white/25 flex sm:block items-center justify-between gap-3 w-full sm:w-auto text-center shrink-0">
               <span className="text-[11px] font-semibold text-slate-200 sm:hidden">
                 {linkedStudents.length === 1 ? 'Hijo Vinculado' : 'Hijos Vinculados'}
@@ -318,6 +293,35 @@ export const TutorStudentsModule: React.FC<Props> = ({
           </div>
         )}
       </div>
+
+      {/* Botón de En Fila colocado debajo del encabezado */}
+      {linkedStudents.length > 0 && onTriggerEnFila && isTutorCollegeDriveEnabled && (() => {
+        const anyValidatedInDrive = linkedStudents.some((st) =>
+          drivePickupQueue.some(
+            (q) => q.estudianteId === st.id && q.estado === 'en_fila'
+          )
+        );
+        return (
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => onTriggerEnFila()}
+              className={`hidden md:flex items-center gap-2 px-5 py-3 rounded-2xl font-black text-xs sm:text-sm shadow-md border-2 transition-all cursor-pointer ${
+                anyValidatedInDrive
+                  ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 border-emerald-200 ring-2 ring-emerald-300/60'
+                  : 'bg-amber-400 hover:bg-amber-300 text-slate-950 border-amber-200'
+              }`}
+            >
+              <Car className="w-5 h-5" />
+              <span>
+                {anyValidatedInDrive
+                  ? '✓ En Fila (Listo para Recoger en Escuela)'
+                  : 'En Fila (Recoger en Escuela)'}
+              </span>
+            </button>
+          </div>
+        );
+      })()}
 
       {/* Case when no students are linked yet */}
       {linkedStudents.length === 0 ? (

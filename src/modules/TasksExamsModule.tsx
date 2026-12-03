@@ -1234,7 +1234,7 @@ export const TasksExamsModule: React.FC = () => {
   return (
     <div className="space-y-6">
       <div
-        className="rounded-2xl p-5 sm:p-6 text-white shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition-colors"
+        className="rounded-2xl p-5 sm:p-6 text-white shadow-md transition-colors"
         style={{
           background: `linear-gradient(135deg, ${primaryColor} 0%, ${primaryColor}dd 100%)`,
           borderBottom: `4px solid ${goldColor}`,
@@ -1263,24 +1263,6 @@ export const TasksExamsModule: React.FC = () => {
             {activeCollege.nombre} · Diseña tareas, proyectos y exámenes interactivos con preguntas múltiples, imágenes y relación de columnas
           </p>
         </div>
-
-        {collegeCycles.length > 1 && (
-          <div className="flex items-center gap-2 bg-white/10 backdrop-blur-md rounded-xl p-1.5 border border-white/20">
-            <span className="text-xs text-white/90 font-medium pl-2">Ciclo:</span>
-            <select
-              value={currentEffectiveCycleId}
-              onChange={(e) => setSelectedCycleId(e.target.value)}
-              aria-label="Seleccionar ciclo escolar"
-              className="text-xs font-semibold bg-white text-slate-800 rounded-lg px-2.5 py-1.5 border-0 focus:ring-2 focus:ring-amber-400 cursor-pointer"
-            >
-              {collegeCycles.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.nombre} {c.activo ? '(Activo)' : ''}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
       </div>
 
       {collegeSavedPeriods.length === 0 && (
@@ -1297,8 +1279,34 @@ export const TasksExamsModule: React.FC = () => {
         </div>
       )}
 
-      {/* Action Buttons Bar: Divided into Two Distinct Buttons */}
-      <div className="flex flex-wrap items-center justify-end gap-3">
+      {/* Action Buttons & Cycle Bar: Divided into Two Distinct Buttons */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        {collegeCycles.length > 0 ? (
+          <div className="flex items-center gap-2 bg-white px-3.5 py-2 rounded-xl border border-slate-200 shadow-2xs">
+            <Calendar className="w-4 h-4 text-amber-500" />
+            <div className="text-left">
+              <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                Ciclo Escolar:
+              </label>
+              <select
+                value={currentEffectiveCycleId}
+                onChange={(e) => setSelectedCycleId(e.target.value)}
+                aria-label="Seleccionar ciclo escolar"
+                className="bg-transparent text-xs font-bold text-slate-800 focus:outline-none cursor-pointer pr-1"
+              >
+                {collegeCycles.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.nombre} {c.activo ? '★ (Activo)' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        ) : (
+          <div />
+        )}
+
+        <div className="flex flex-wrap items-center gap-3">
         <button
           type="button"
           onClick={handleOpenTaskProjectModal}
@@ -1318,6 +1326,7 @@ export const TasksExamsModule: React.FC = () => {
           <Sparkles className="w-4 h-4" style={{ color: goldColor }} />
           <span>Crear Examen Interactivo</span>
         </button>
+        </div>
       </div>
 
       {/* Filter and View Layout Bar */}

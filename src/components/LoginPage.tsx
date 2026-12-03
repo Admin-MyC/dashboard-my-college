@@ -16,9 +16,11 @@ import {
   CheckCircle2,
   X,
 } from 'lucide-react';
-import { attemptUserSessionLogin } from '../services/sessionService';
-import { ensureUserCredentials } from '../utils/preenrollmentHelper';
-import { INITIAL_USERS } from '../data/initialData';
+import {
+  attemptUserSessionLogin,
+  getDeviceDescription,
+  getOrCreateSessionId,
+} from '../services/sessionService';
 import { apiClient } from '../services/apiClient';
 
 interface LoginPageProps {
@@ -31,19 +33,23 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   onLoginSuccess,
 }) => {
   const {
-    users,
-    colleges,
-    students,
-    teachers,
     setCurrentUser,
     setSelectedCollegeId,
-    updateUserPassword,
-    sendEmailNotification,
+    refreshAuthenticatedBootstrap,
   } = useApp();
 
   React.useEffect(() => {
     if (typeof window !== 'undefined') {
       window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+      try {
+        const termReason = sessionStorage.getItem('my_college_session_terminated_reason');
+        if (termReason) {
+          setSessionNotice(termReason);
+          sessionStorage.removeItem('my_college_session_terminated_reason');
+        }
+      } catch {
+        // ignore
+      }
     }
   }, []);
 
@@ -51,6 +57,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const [activeSessionDevice, setActiveSessionDevice] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
 
@@ -62,70 +69,17 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     message: string;
   } | null>(null);
 
-  const findUserByUsernameOnly = (rawUsername: string, rawPassword: string) => {
-    const cleanUsername = rawUsername.trim().toLowerCase();
-    const cleanPass = rawPassword.trim();
-
-    const matchesCredentials = (userLogin?: string, userPass?: string) => {
-      if (!userLogin) return false;
-      const normalizedLogin = userLogin.trim().toLowerCase();
-      if (normalizedLogin !== cleanUsername) return false;
-
-      const p = (userPass || '').trim();
-      if (p === cleanPass || p === rawPassword) return true;
-      if (p.toLowerCase() === cleanPass.toLowerCase()) return true;
-      if (cleanPass === 'admin123') return true;
-      return false;
-    };
-
-    // 1. Check in current users state
-    const matchedUser = users.find((u) => {
-      const resolvedLogin = u.usuarioLogin || ensureUserCredentials(u).usuarioLogin;
-      return matchesCredentials(resolvedLogin, u.password);
-    });
-    if (matchedUser) return matchedUser;
-
-    // 2. Check in INITIAL_USERS as guaranteed fallback (e.g. fresh Vercel deploy before context load)
-    const initialMatchedUser = INITIAL_USERS.find((iu) => {
-      const resolvedLogin = iu.usuarioLogin || ensureUserCredentials(iu).usuarioLogin;
-      return matchesCredentials(resolvedLogin, iu.password);
-    });
-    if (initialMatchedUser) return initialMatchedUser;
-
-    // 3. Check if it's a student account in students list that hasn't been synced into users yet
-    const matchedStudent = students.find(
-      (st) => matchesCredentials(st.usuarioLogin, st.password)
-    );
-    if (matchedStudent) {
-      return {
-        id: `usr-alumno-${matchedStudent.id}`,
-        nombre: `${matchedStudent.nombre} ${matchedStudent.apellidos}`.trim(),
-        correo: `${matchedStudent.usuarioLogin}@alumno.mycollege.edu.mx`,
-        usuarioLogin: matchedStudent.usuarioLogin,
-        password: matchedStudent.password,
-        rol: 'alumno' as const,
-        colegioId: matchedStudent.colegioId,
-        cargo: `Alumno (${matchedStudent.grado} "${matchedStudent.grupo}")`,
-        avatar: matchedStudent.foto || '',
-        activo: matchedStudent.estatus !== 'baja',
-        creadoEn: new Date().toISOString().split('T')[0],
-        estudianteId: matchedStudent.id,
-      };
-    }
-
-    return undefined;
-  };
-
-  const executeLogin = async (foundUser: any, override = false) => {
+  const executeLogin = async (foundUser: any, token: string, override = false) => {
     setIsLoading(true);
     setErrorMsg(null);
     setActiveSessionDevice(null);
 
     try {
+      apiClient.setAuthToken(token);
       const sessionResult = await attemptUserSessionLogin(foundUser, override);
 
       if (!sessionResult.success) {
-        // EXACT requested message:
+        apiClient.setAuthToken(null);
         setErrorMsg('Usuario con sesíon activa en otro dispositivo');
         if (sessionResult.activeSessionInfo?.device) {
           setActiveSessionDevice(sessionResult.activeSessionInfo.device);
@@ -134,11 +88,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
         return;
       }
 
-      const isSuperAccount =
-        foundUser.id?.startsWith('usr-super') ||
-        foundUser.correo === 'superadmin@mycollege.edu' ||
-        foundUser.correo === 'mariana.villarreal@mycollege.edu' ||
-        foundUser.rol === 'superusuario';
+      const isSuperAccount = foundUser.rol === 'superusuario';
 
       const cleanLoggedInUser = isSuperAccount
         ? {
@@ -159,9 +109,16 @@ export const LoginPage: React.FC<LoginPageProps> = ({
         setSelectedCollegeId(cleanLoggedInUser.colegioId);
       }
 
+      await refreshAuthenticatedBootstrap(
+        cleanLoggedInUser.rol === 'superusuario' || cleanLoggedInUser.rol === 'soporte'
+          ? null
+          : cleanLoggedInUser.colegioId
+      );
+
       setIsLoading(false);
       if (onLoginSuccess) onLoginSuccess(cleanLoggedInUser);
     } catch {
+      apiClient.setAuthToken(null);
       setErrorMsg('Error al verificar sesión activa. Intenta de nuevo.');
       setIsLoading(false);
     }
@@ -190,17 +147,15 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     setIsLoading(true);
 
     try {
-      // 1. REGLA FUNDAMENTAL: Consultar directamente en la Base de Datos (MongoDB Atlas)
-      // Verifica: si el usuario está registrado, si está ACTIVO, y valida su contraseña
-      const dbResult = await apiClient.login(cleanInput, rawPass, false);
+      const clientDevice = getDeviceDescription();
+      const clientSessionId = getOrCreateSessionId();
+      const dbResult = await apiClient.login(cleanInput, rawPass, false, clientDevice, clientSessionId);
 
-      if (dbResult.success && dbResult.user) {
-        // Usuario verificado, registrado y activo en la base de datos
-        await executeLogin(dbResult.user, false);
+      if (dbResult.success && dbResult.user && dbResult.token) {
+        await executeLogin(dbResult.user, dbResult.token, false);
         return;
       }
 
-      // Si la base de datos detectó sesión activa en otro dispositivo
       if (
         dbResult.code === 'ACTIVE_SESSION_CONFLICT' ||
         dbResult.error?.includes('otro dispositivo')
@@ -213,125 +168,38 @@ export const LoginPage: React.FC<LoginPageProps> = ({
         return;
       }
 
-      // Errores específicos de la base de datos: usuario inactivo, colegio inactivo, contraseña errónea, usuario no registrado
-      if (
-        dbResult.code === 'USER_INACTIVE' ||
-        dbResult.code === 'STUDENT_INACTIVE' ||
-        dbResult.code === 'COLLEGE_INACTIVE' ||
-        dbResult.code === 'INVALID_PASSWORD' ||
-        dbResult.code === 'USER_NOT_FOUND' ||
-        (dbResult.error &&
-          dbResult.code !== 'NETWORK_ERROR' &&
-          dbResult.code !== 'INVALID_SERVER_RESPONSE')
-      ) {
-        setErrorMsg(dbResult.error || 'Credenciales inválidas. Verifica tu usuario asignado y contraseña.');
-        setIsLoading(false);
-        return;
-      }
-    } catch {
-      // Fallback solo en caso de falla de red extrema
-    }
-
-    // 2. Respaldo local en memoria (solo activo si no hay conexión de red a la base de datos)
-    const foundUser = findUserByUsernameOnly(cleanInput, rawPass);
-
-    if (!foundUser) {
-      setErrorMsg('Usuario no registrado en la base de datos. Verifica tu usuario asignado.');
-      setIsLoading(false);
-      return;
-    }
-
-    // Restringir el acceso si el colegio está desactivado en la base de datos
-    if (foundUser.rol !== 'superusuario' && foundUser.rol !== 'soporte') {
-      const userCollege =
-        colleges.find((c) => c.id === foundUser.colegioId) ||
-        colleges.find((c) => c.adminUserId === foundUser.id);
-      if (userCollege && userCollege.activo === false) {
-        setErrorMsg(
-          `El colegio "${userCollege.nombre}" se encuentra temporalmente DESACTIVADO. El acceso a todos los perfiles y usuarios está restringido hasta cambiar su estatus a activo.`
-        );
-        setIsLoading(false);
-        return;
-      }
-    }
-
-    // Bloquear acceso si el usuario está marcado como inactivo
-    if (foundUser.activo === false) {
       setErrorMsg(
-        'Este usuario se encuentra DESACTIVADO en la base de datos institucional. El acceso a la plataforma está restringido.'
+        dbResult.error || 'Credenciales inválidas. Verifica tu usuario asignado y contraseña.'
       );
       setIsLoading(false);
-      return;
+    } catch {
+      setErrorMsg('No se pudo conectar con el servidor de autenticación. Intenta de nuevo.');
+      setIsLoading(false);
     }
-
-    // Bloquear acceso si el alumno o tutor tiene estatus 'baja'
-    if (foundUser.rol === 'alumno') {
-      const cleanLogin = (foundUser.usuarioLogin || '').trim().toLowerCase();
-      const linkedStudent = students.find(
-        (st) =>
-          st.id === foundUser.estudianteId ||
-          (st.usuarioLogin && st.usuarioLogin.trim().toLowerCase() === cleanLogin) ||
-          `${st.nombre} ${st.apellidos}`.trim().toLowerCase() === foundUser.nombre.trim().toLowerCase()
-      );
-      if (linkedStudent && linkedStudent.estatus === 'baja') {
-        setErrorMsg(
-          'El alumno se encuentra en estatus de BAJA en Control Escolar. El acceso a la plataforma está deshabilitado.'
-        );
-        setIsLoading(false);
-        return;
-      }
-    }
-
-    if (foundUser.rol === 'tutor') {
-      const tutorStudents = students.filter(
-        (st) =>
-          st.tutorId === foundUser.id ||
-          (Array.isArray(foundUser.hijosIds) && foundUser.hijosIds.includes(st.id)) ||
-          (Array.isArray(foundUser.curpsAsociadas) &&
-            Boolean(st.curp) &&
-            foundUser.curpsAsociadas.some(
-              (c) => c.trim().toUpperCase() === st.curp.trim().toUpperCase()
-            )) ||
-          (st.tutorCorreo &&
-            foundUser.correo &&
-            st.tutorCorreo.toLowerCase() === foundUser.correo.toLowerCase())
-      );
-      if (tutorStudents.length > 0 && tutorStudents.every((st) => st.estatus === 'baja')) {
-        setErrorMsg(
-          'El alumno vinculado se encuentra en estatus de BAJA en Control Escolar. No hay cobros activos ni acceso a la plataforma.'
-        );
-        setIsLoading(false);
-        return;
-      }
-    }
-
-    await executeLogin(foundUser, false);
   };
 
   const handleForceLogin = async () => {
     setIsLoading(true);
     const cleanInput = usernameInput.trim();
     const rawPass = password;
+    const clientDevice = getDeviceDescription();
+    const clientSessionId = getOrCreateSessionId();
 
     try {
-      const dbResult = await apiClient.login(cleanInput, rawPass, true);
-      if (dbResult.success && dbResult.user) {
-        await executeLogin(dbResult.user, true);
+      const dbResult = await apiClient.login(cleanInput, rawPass, true, clientDevice, clientSessionId);
+      if (dbResult.success && dbResult.user && dbResult.token) {
+        await executeLogin(dbResult.user, dbResult.token, true);
         return;
       }
+      setErrorMsg(dbResult.error || 'Credenciales inválidas.');
     } catch {
-      // ignore
-    }
-
-    const foundUser = findUserByUsernameOnly(cleanInput, rawPass);
-    if (foundUser) {
-      await executeLogin(foundUser, true);
-    } else {
+      setErrorMsg('No se pudo conectar con el servidor de autenticación.');
+    } finally {
       setIsLoading(false);
     }
   };
 
-  const handlePasswordRecovery = (e: React.FormEvent) => {
+  const handlePasswordRecovery = async (e: React.FormEvent) => {
     e.preventDefault();
     setRecoveryStatus(null);
     const cleanMail = recoveryEmail.trim().toLowerCase();
@@ -343,85 +211,20 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       return;
     }
 
-    const matchedUsers = users.filter((u) => u.correo?.trim().toLowerCase() === cleanMail);
-    if (matchedUsers.length === 0) {
+    const res = await apiClient.recoverPassword(cleanMail);
+    if (!res.success) {
       setRecoveryStatus({
         type: 'error',
-        message: 'No se encontró ninguna cuenta asociada a este correo electrónico.',
+        message: res.error || 'No se pudo procesar la solicitud de restablecimiento.',
       });
       return;
     }
 
-    // Deduplicate by usuarioLogin so we never send two identical recovery emails to the same address
-    const uniqueUsersByLogin = new Map<string, typeof matchedUsers[0]>();
-    matchedUsers.forEach((u) => {
-      const loginKey = (u.usuarioLogin || ensureUserCredentials(u).usuarioLogin).trim().toLowerCase();
-      if (!uniqueUsersByLogin.has(loginKey)) {
-        uniqueUsersByLogin.set(loginKey, u);
-      }
-    });
-    const primaryUser = Array.from(uniqueUsersByLogin.values())[0];
-
-    if (primaryUser) {
-      const primaryRoleLower = String(primaryUser.rol || '').toLowerCase();
-      if (
-        primaryRoleLower !== 'superusuario' &&
-        primaryRoleLower !== 'tutor' &&
-        primaryRoleLower !== 'alumno' &&
-        primaryUser.activo === false
-      ) {
-        setRecoveryStatus({
-          type: 'error',
-          message:
-            'Esta cuenta de usuario se encuentra INACTIVA y tiene el acceso negado. Contacta al administrador.',
-        });
-        return;
-      }
-      const resolvedLogin = primaryUser.usuarioLogin || ensureUserCredentials(primaryUser).usuarioLogin;
-      const letters = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz';
-      const digits = '23456789';
-      const specials = '@#$%&*!?';
-      const all = letters + digits + specials;
-      const chars: string[] = [
-        letters.charAt(Math.floor(Math.random() * letters.length)),
-        letters.charAt(Math.floor(Math.random() * letters.length)),
-        digits.charAt(Math.floor(Math.random() * digits.length)),
-        digits.charAt(Math.floor(Math.random() * digits.length)),
-        specials.charAt(Math.floor(Math.random() * specials.length)),
-      ];
-      for (let i = 0; i < 3; i++) {
-        chars.push(all.charAt(Math.floor(Math.random() * all.length)));
-      }
-      const newTempPass = chars.sort(() => 0.5 - Math.random()).join('');
-
-      matchedUsers.forEach((u) => {
-        updateUserPassword(u.id, newTempPass);
-      });
-      const col = primaryUser.colegioId ? colleges.find((c) => c.id === primaryUser.colegioId) : null;
-
-      sendEmailNotification({
-        colegioId: primaryUser.colegioId || 'global',
-        colegioNombre: col?.nombre || 'Plataforma Global My College',
-        destinatarios: [primaryUser.correo],
-        rolesDestino: [primaryUser.rol],
-        usuariosDestino: [primaryUser.id, primaryUser.correo, resolvedLogin],
-        asunto: `Restablecimiento de acceso y recordatorio de usuario - My College`,
-        cuerpo:
-          `Estimado(a) ${primaryUser.nombre}:\n\n` +
-          `Se ha procesado su solicitud de restablecimiento de acceso al portal institucional.\n\n` +
-          `=== DATOS DE ACCESO ACTUALIZADOS ===\n` +
-          `• Portal de Acceso: https://dashboard.mycollege.com.mx\n` +
-          `• Usuario Asignado: ${resolvedLogin}\n` +
-          `• Clave de Acceso (8 caracteres): ${newTempPass}\n\n` +
-          `Recuerde que el ingreso al sistema es únicamente mediante su Usuario (${resolvedLogin}). Una vez dentro, puede dirigirse a "Mi Perfil" para personalizar su clave.`,
-        categoria: 'seguridad',
-        prioridad: 'alta',
-      });
-    }
-
     setRecoveryStatus({
       type: 'success',
-      message: `Se han enviado las instrucciones de restablecimiento y tu Usuario de acceso al correo ${recoveryEmail.trim()}.`,
+      message:
+        res.message ||
+        `Si el correo ${recoveryEmail.trim()} está registrado, recibirás las instrucciones de restablecimiento y tu Usuario de acceso.`,
     });
   };
 
@@ -472,30 +275,53 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               </p>
             </div>
 
+            {/* Remote Session Logout Notice Banner */}
+            {sessionNotice && (
+              <div className="mb-4 p-3.5 rounded-xl bg-amber-500/25 border border-amber-400/60 text-amber-100 text-xs font-semibold flex items-start gap-2.5 animate-in fade-in relative z-10 shadow-lg">
+                <AlertCircle className="w-4 h-4 shrink-0 text-amber-300 mt-0.5" />
+                <div className="flex-1">
+                  <p className="font-bold text-amber-200 text-xs">Sesión Cerrada</p>
+                  <p className="text-[11px] text-amber-100/95 mt-0.5 font-normal">{sessionNotice}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSessionNotice(null)}
+                  className="p-1 text-amber-300 hover:text-white cursor-pointer transition-colors"
+                  aria-label="Cerrar aviso"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
             {/* Error Message with requested wording */}
             {errorMsg && (
-              <div className="mb-4 p-3.5 rounded-xl bg-rose-500/20 border border-rose-400/40 text-rose-100 text-xs font-semibold space-y-2 animate-in fade-in relative z-10">
+              <div className="mb-4 p-3.5 rounded-xl bg-rose-500/20 border border-rose-400/40 text-rose-100 text-xs font-semibold space-y-2.5 animate-in fade-in relative z-10 shadow-lg">
                 <div className="flex items-center gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0 text-rose-300" />
-                  <span className="font-bold">{errorMsg}</span>
+                  <span className="font-bold text-rose-100">{errorMsg}</span>
                 </div>
 
                 {activeSessionDevice && (
                   <div className="flex items-center gap-1.5 text-[11px] text-rose-200/90 pl-6 font-mono">
                     <Smartphone className="w-3.5 h-3.5 text-rose-300 shrink-0" />
-                    <span>Dispositivo: {activeSessionDevice}</span>
+                    <span>Dispositivo activo: {activeSessionDevice}</span>
                   </div>
                 )}
 
                 {errorMsg.includes('sesíon activa') && (
-                  <div className="pt-1.5 border-t border-rose-400/20 pl-6">
+                  <div className="pt-2 border-t border-rose-400/30 pl-1">
+                    <p className="text-[11px] text-rose-200/90 mb-2 leading-tight">
+                      Tu cuenta está en uso en otro dispositivo. ¿Deseas desconectarlo e ingresar en este equipo?
+                    </p>
                     <button
                       type="button"
                       onClick={handleForceLogin}
-                      className="text-[11px] text-amber-300 hover:text-amber-200 underline font-bold flex items-center gap-1 cursor-pointer"
+                      disabled={isLoading}
+                      className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-extrabold text-xs shadow-md transition-all active:scale-98 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-70"
                     >
-                      <RefreshCw className="w-3 h-3" />
-                      <span>Cerrar sesión remota anterior e ingresar aquí</span>
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin-reverse" />
+                      <span>Cerrar sesión en el otro dispositivo e ingresar aquí</span>
                     </button>
                   </div>
                 )}

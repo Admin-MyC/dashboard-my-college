@@ -26,8 +26,50 @@ app.use(
   })
 );
 
-// Middleware
-app.use(cors());
+// 2. Scoped CORS (Replaces wildcard Access-Control-Allow-Origin: * on authenticated API routes)
+const configuredOrigins = (process.env.ALLOWED_ORIGINS || process.env.APP_URL || '')
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
+
+const isAllowedOrigin = (origin?: string): boolean => {
+  // Same-origin / server-to-server requests do not include an Origin header
+  if (!origin) return true;
+  if (configuredOrigins.includes(origin)) return true;
+
+  try {
+    const parsed = new URL(origin);
+    const hostname = parsed.hostname.toLowerCase();
+    if (hostname === 'localhost' || hostname === '127.0.0.1') return true;
+    if (
+      hostname.endsWith('.run.app') ||
+      hostname.endsWith('.vercel.app') ||
+      hostname.endsWith('.aistudio.google.com') ||
+      hostname.endsWith('.googleusercontent.com') ||
+      hostname.endsWith('.mycollege.com.mx')
+    ) {
+      return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    }
+  } catch {
+    return false;
+  }
+  return false;
+};
+
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      if (isAllowedOrigin(origin)) {
+        callback(null, true);
+      } else {
+        callback(null, false);
+      }
+    },
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+  })
+);
+
 app.use(express.json({ limit: '15mb' }));
 app.use(express.urlencoded({ extended: true, limit: '15mb' }));
 

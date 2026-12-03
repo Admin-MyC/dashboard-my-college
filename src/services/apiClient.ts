@@ -21,18 +21,161 @@ export interface SystemStatusResponse {
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/$/, '');
 
+// Strictly held in JS memory (never localStorage or sessionStorage)
+let inMemoryAuthToken: string | null = null;
+
+export function setAuthToken(token: string | null): void {
+  inMemoryAuthToken = token && typeof token === 'string' && token.trim() ? token.trim() : null;
+}
+
+export function getAuthToken(): string | null {
+  return inMemoryAuthToken;
+}
+
+export function getAuthHeaders(extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = { ...(extra || {}) };
+  if (inMemoryAuthToken) {
+    headers.Authorization = `Bearer ${inMemoryAuthToken}`;
+  }
+  return headers;
+}
+
+export function emitPersistenceWarning(message: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(
+      new CustomEvent('mycollege:persistence-warning', { detail: { message } })
+    );
+  } catch {
+    // ignore
+  }
+}
+
+async function reportWriteFailureIfNeeded(res: Response, fallbackMsg: string): Promise<void> {
+  if (res.ok || res.status === 401) return;
+  let serverMsg = fallbackMsg;
+  try {
+    const data = await res.clone().json();
+    if (data?.error && typeof data.error === 'string') {
+      serverMsg = data.error;
+    }
+  } catch {
+    // ignore non-JSON body
+  }
+  emitPersistenceWarning(serverMsg);
+}
+
+async function authFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const mergedHeaders = new Headers(init?.headers || {});
+  const hadToken = Boolean(inMemoryAuthToken || mergedHeaders.has('Authorization'));
+  if (inMemoryAuthToken && !mergedHeaders.has('Authorization')) {
+    mergedHeaders.set('Authorization', `Bearer ${inMemoryAuthToken}`);
+  }
+  const res = await fetch(input, { ...init, headers: mergedHeaders });
+  if (res.status === 401 && hadToken && typeof window !== 'undefined') {
+    try {
+      window.dispatchEvent(new CustomEvent('mycollege:auth-401'));
+    } catch {
+      // ignore
+    }
+  }
+  return res;
+}
+
 export const apiClient = {
+  setAuthToken,
+  getAuthToken,
+  getAuthHeaders,
+
   // Fetch system & MongoDB status
   async getStatus(): Promise<SystemStatusResponse | null> {
     try {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 8000);
-      const res = await fetch(`${API_BASE}/status`, { signal: controller.signal });
+      const res = await authFetch(`${API_BASE}/status`, { signal: controller.signal });
       clearTimeout(timeoutId);
       if (!res.ok) return null;
       return await res.json();
     } catch {
       return null;
+    }
+  },
+
+  // Public minimal college directory for login & public admission forms (zero PII/credentials)
+  async getPublicColleges(): Promise<any[] | null> {
+    try {
+      const res = await fetch(`${API_BASE}/colleges/public`);
+      if (!res.ok) return null;
+      return await res.json();
+    } catch {
+      return null;
+    }
+  },
+
+  // Public preenrollment form configs per college
+  async getPreenrollmentConfigsPublic(colegioId?: string): Promise<any[] | null> {
+    try {
+      const url = colegioId
+        ? `${API_BASE}/preenrollment-configs?colegioId=${encodeURIComponent(colegioId)}`
+        : `${API_BASE}/preenrollment-configs`;
+      const res = await fetch(url);
+      if (!res.ok) return null;
+      return await res.json();
+    } catch {
+      return null;
+    }
+  },
+
+  // Public rate-limited CURP lookup for Tutor QR self-registration (returns minimal non-secret preview only)
+  async lookupStudentCurpPublic(
+    colegioId: string,
+    curp: string
+  ): Promise<{ found: boolean; student?: any; error?: string }> {
+    try {
+      const res = await fetch(`${API_BASE}/public/tutor-lookup-curp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ colegioId, curp }),
+      });
+      return await res.json();
+    } catch {
+      return { found: false, error: 'Error de conexión al buscar CURP.' };
+    }
+  },
+
+  // Public rate-limited Tutor QR registration
+  async registerTutorPublic(payload: {
+    colegioId: string;
+    nombre: string;
+    correo: string;
+    telefono?: string;
+    parentesco?: string;
+    password: string;
+    studentCurps: string[];
+  }): Promise<{ success: boolean; user?: any; error?: string }> {
+    try {
+      const res = await fetch(`${API_BASE}/public/tutor-register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      return await res.json();
+    } catch {
+      return { success: false, error: 'No se pudo completar el registro en el servidor.' };
+    }
+  },
+
+  // Server-side password recovery
+  async recoverPassword(email: string): Promise<{ success: boolean; message?: string; error?: string }> {
+    try {
+      const res = await fetch(`${API_BASE}/auth/recover-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }),
+      });
+      return await res.json();
+    } catch {
+      return { success: false, error: 'Error de conexión al procesar la recuperación.' };
     }
   },
 
@@ -45,6 +188,7 @@ export const apiClient = {
     sessionId?: string
   ): Promise<{
     success: boolean;
+    token?: string;
     user?: any;
     sessionId?: string;
     error?: string;
@@ -75,15 +219,16 @@ export const apiClient = {
     }
   },
 
-  // Bootstrap initial dataset (supports optional colegioId scoping for high-volume speed)
+  // Bootstrap initial dataset (authenticated, supports optional colegioId scoping)
   async getBootstrapData(colegioId?: string | null): Promise<any | null> {
+    if (!inMemoryAuthToken) return null;
     try {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 12000);
       const url = colegioId
         ? `${API_BASE}/bootstrap?colegioId=${encodeURIComponent(colegioId)}`
         : `${API_BASE}/bootstrap`;
-      const res = await fetch(url, { signal: controller.signal });
+      const res = await authFetch(url, { signal: controller.signal });
       clearTimeout(timeoutId);
       if (!res.ok) return null;
       return await res.json();
@@ -95,7 +240,7 @@ export const apiClient = {
   // College actions
   async updateCollege(id: string, updates: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/colleges/${id}`, {
+      const res = await authFetch(`${API_BASE}/colleges/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates),
@@ -113,7 +258,7 @@ export const apiClient = {
     secundario: string
   ): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/colleges/${id}/branding`, {
+      const res = await authFetch(`${API_BASE}/colleges/${id}/branding`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ escudoUrl, primario, secundario }),
@@ -130,7 +275,7 @@ export const apiClient = {
     periodicidadEvaluacion?: string
   ): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/colleges/${id}/report-card-design`, {
+      const res = await authFetch(`${API_BASE}/colleges/${id}/report-card-design`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ disenoBoleta, periodicidadEvaluacion }),
@@ -143,20 +288,22 @@ export const apiClient = {
 
   async createCollege(college: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/colleges`, {
+      const res = await authFetch(`${API_BASE}/colleges`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(college),
       });
+      await reportWriteFailureIfNeeded(res, 'No se pudo guardar el colegio en la base de datos.');
       return res.ok;
     } catch {
+      emitPersistenceWarning('Error de conexión al guardar el colegio en la base de datos.');
       return false;
     }
   },
 
   async deleteCollege(id: string): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/colleges/${id}`, {
+      const res = await authFetch(`${API_BASE}/colleges/${id}`, {
         method: 'DELETE',
       });
       return res.ok;
@@ -174,7 +321,7 @@ export const apiClient = {
     }
   ): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/colleges/${id}/deletion-key`, {
+      const res = await authFetch(`${API_BASE}/colleges/${id}/deletion-key`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -189,7 +336,7 @@ export const apiClient = {
     id: string
   ): Promise<{ claveBajaCodigo: string; claveBajaExpiraEn: number; claveBajaGeneradaPor?: string } | null> {
     try {
-      const res = await fetch(`${API_BASE}/colleges/${id}/deletion-key`);
+      const res = await authFetch(`${API_BASE}/colleges/${id}/deletion-key`);
       if (!res.ok) return null;
       return await res.json();
     } catch {
@@ -199,7 +346,7 @@ export const apiClient = {
 
   async getSupportAccessRequests(): Promise<Record<string, any> | null> {
     try {
-      const res = await fetch(`${API_BASE}/support-access-requests`);
+      const res = await authFetch(`${API_BASE}/support-access-requests`);
       if (!res.ok) return null;
       return await res.json();
     } catch {
@@ -209,7 +356,7 @@ export const apiClient = {
 
   async createSupportAccessRequest(payload: any): Promise<any | null> {
     try {
-      const res = await fetch(`${API_BASE}/support-access-requests`, {
+      const res = await authFetch(`${API_BASE}/support-access-requests`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -226,7 +373,7 @@ export const apiClient = {
     status: 'accepted' | 'rejected'
   ): Promise<any | null> {
     try {
-      const res = await fetch(`${API_BASE}/support-access-requests/${colegioId}`, {
+      const res = await authFetch(`${API_BASE}/support-access-requests/${colegioId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status }),
@@ -240,7 +387,7 @@ export const apiClient = {
 
   async clearSupportAccessRequest(colegioId: string): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/support-access-requests/${colegioId}`, {
+      const res = await authFetch(`${API_BASE}/support-access-requests/${colegioId}`, {
         method: 'DELETE',
       });
       return res.ok;
@@ -252,33 +399,37 @@ export const apiClient = {
   // User actions
   async createUser(user: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/users`, {
+      const res = await authFetch(`${API_BASE}/users`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(user),
       });
+      await reportWriteFailureIfNeeded(res, 'No se pudo guardar el usuario en la base de datos.');
       return res.ok;
     } catch {
+      emitPersistenceWarning('Error de conexión al guardar el usuario en la base de datos.');
       return false;
     }
   },
 
   async updateUser(id: string, updates: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/users/${id}`, {
+      const res = await authFetch(`${API_BASE}/users/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates),
       });
+      await reportWriteFailureIfNeeded(res, 'No se pudo actualizar el usuario en la base de datos.');
       return res.ok;
     } catch {
+      emitPersistenceWarning('Error de conexión al actualizar el usuario en la base de datos.');
       return false;
     }
   },
 
   async deleteUser(id: string): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/users/${id}`, {
+      const res = await authFetch(`${API_BASE}/users/${id}`, {
         method: 'DELETE',
       });
       return res.ok;
@@ -290,46 +441,52 @@ export const apiClient = {
   // Student actions
   async createStudent(student: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/students`, {
+      const res = await authFetch(`${API_BASE}/students`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(student),
       });
+      await reportWriteFailureIfNeeded(res, 'No se pudo guardar el alumno en la base de datos.');
       return res.ok;
     } catch {
+      emitPersistenceWarning('Error de conexión al guardar el alumno en la base de datos.');
       return false;
     }
   },
 
   async createStudentsBulk(students: any[], colegioId?: string): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/students/bulk`, {
+      const res = await authFetch(`${API_BASE}/students/bulk`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ students, colegioId }),
       });
+      await reportWriteFailureIfNeeded(res, 'No se pudo importar la lista de alumnos a la base de datos.');
       return res.ok;
     } catch {
+      emitPersistenceWarning('Error de conexión al importar los alumnos a la base de datos.');
       return false;
     }
   },
 
   async updateStudent(id: string, updates: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/students/${id}`, {
+      const res = await authFetch(`${API_BASE}/students/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates),
       });
+      await reportWriteFailureIfNeeded(res, 'No se pudo actualizar el alumno en la base de datos.');
       return res.ok;
     } catch {
+      emitPersistenceWarning('Error de conexión al actualizar el alumno en la base de datos.');
       return false;
     }
   },
 
   async deleteStudent(id: string): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/students/${id}`, {
+      const res = await authFetch(`${API_BASE}/students/${id}`, {
         method: 'DELETE',
       });
       return res.ok;
@@ -341,7 +498,7 @@ export const apiClient = {
   // Preenrollment Form Config actions
   async updatePreenrollmentConfig(colegioId: string, config: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/preenrollment-configs/${colegioId}`, {
+      const res = await authFetch(`${API_BASE}/preenrollment-configs/${colegioId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(config),
@@ -355,7 +512,7 @@ export const apiClient = {
   // Preenrollment Request actions
   async createPreenrollment(data: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/preenrollments`, {
+      const res = await authFetch(`${API_BASE}/preenrollments`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data),
@@ -368,7 +525,7 @@ export const apiClient = {
 
   async updatePreenrollment(id: string, updates: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/preenrollments/${id}`, {
+      const res = await authFetch(`${API_BASE}/preenrollments/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates),
@@ -382,33 +539,37 @@ export const apiClient = {
   // Teacher actions
   async createTeacher(teacher: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/teachers`, {
+      const res = await authFetch(`${API_BASE}/teachers`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(teacher),
       });
+      await reportWriteFailureIfNeeded(res, 'No se pudo guardar el docente en la base de datos.');
       return res.ok;
     } catch {
+      emitPersistenceWarning('Error de conexión al guardar el docente en la base de datos.');
       return false;
     }
   },
 
   async updateTeacher(id: string, updates: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/teachers/${id}`, {
+      const res = await authFetch(`${API_BASE}/teachers/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates),
       });
+      await reportWriteFailureIfNeeded(res, 'No se pudo actualizar el docente en la base de datos.');
       return res.ok;
     } catch {
+      emitPersistenceWarning('Error de conexión al actualizar el docente en la base de datos.');
       return false;
     }
   },
 
   async deleteTeacher(id: string): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/teachers/${id}`, {
+      const res = await authFetch(`${API_BASE}/teachers/${id}`, {
         method: 'DELETE',
       });
       return res.ok;
@@ -420,7 +581,7 @@ export const apiClient = {
   // Subject actions
   async createSubject(subject: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/subjects`, {
+      const res = await authFetch(`${API_BASE}/subjects`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(subject),
@@ -434,7 +595,7 @@ export const apiClient = {
   // Grade actions
   async createGrade(grade: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/grades`, {
+      const res = await authFetch(`${API_BASE}/grades`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(grade),
@@ -447,7 +608,7 @@ export const apiClient = {
 
   async updateGrade(id: string, updates: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/grades/${id}`, {
+      const res = await authFetch(`${API_BASE}/grades/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates),
@@ -460,7 +621,7 @@ export const apiClient = {
 
   async deleteGrade(id: string): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/grades/${id}`, {
+      const res = await authFetch(`${API_BASE}/grades/${id}`, {
         method: 'DELETE',
       });
       return res.ok;
@@ -472,7 +633,7 @@ export const apiClient = {
   // Incident actions
   async createIncident(incident: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/incidents`, {
+      const res = await authFetch(`${API_BASE}/incidents`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(incident),
@@ -485,7 +646,7 @@ export const apiClient = {
 
   async updateIncident(id: string, updates: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/incidents/${id}`, {
+      const res = await authFetch(`${API_BASE}/incidents/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates),
@@ -498,7 +659,7 @@ export const apiClient = {
 
   async deleteIncident(id: string): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/incidents/${id}`, {
+      const res = await authFetch(`${API_BASE}/incidents/${id}`, {
         method: 'DELETE',
       });
       return res.ok;
@@ -510,7 +671,7 @@ export const apiClient = {
   // Psychology actions
   async createPsychology(record: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/psychology`, {
+      const res = await authFetch(`${API_BASE}/psychology`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(record),
@@ -523,7 +684,7 @@ export const apiClient = {
 
   async deletePsychology(id: string): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/psychology/${id}`, {
+      const res = await authFetch(`${API_BASE}/psychology/${id}`, {
         method: 'DELETE',
       });
       return res.ok;
@@ -534,7 +695,7 @@ export const apiClient = {
 
   async updatePsychology(id: string, updates: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/psychology/${id}`, {
+      const res = await authFetch(`${API_BASE}/psychology/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates),
@@ -548,7 +709,7 @@ export const apiClient = {
   // Library actions
   async createLibraryBook(book: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/library`, {
+      const res = await authFetch(`${API_BASE}/library`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(book),
@@ -561,7 +722,7 @@ export const apiClient = {
 
   async deleteLibraryBook(id: string): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/library/${id}`, {
+      const res = await authFetch(`${API_BASE}/library/${id}`, {
         method: 'DELETE',
       });
       return res.ok;
@@ -573,7 +734,7 @@ export const apiClient = {
   // Notice actions
   async createNotice(notice: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/notices`, {
+      const res = await authFetch(`${API_BASE}/notices`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(notice),
@@ -586,7 +747,7 @@ export const apiClient = {
 
   async updateNotice(id: string, updates: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/notices/${id}`, {
+      const res = await authFetch(`${API_BASE}/notices/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates),
@@ -599,7 +760,7 @@ export const apiClient = {
 
   async deleteNotice(id: string): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/notices/${id}`, {
+      const res = await authFetch(`${API_BASE}/notices/${id}`, {
         method: 'DELETE',
       });
       return res.ok;
@@ -611,7 +772,7 @@ export const apiClient = {
   // Activity actions
   async createActivity(activity: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/activities`, {
+      const res = await authFetch(`${API_BASE}/activities`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(activity),
@@ -624,7 +785,7 @@ export const apiClient = {
 
   async updateActivity(id: string, updates: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/activities/${id}`, {
+      const res = await authFetch(`${API_BASE}/activities/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates),
@@ -637,7 +798,7 @@ export const apiClient = {
 
   async deleteActivity(id: string): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/activities/${id}`, {
+      const res = await authFetch(`${API_BASE}/activities/${id}`, {
         method: 'DELETE',
       });
       return res.ok;
@@ -649,7 +810,7 @@ export const apiClient = {
   // Tasks & Exams actions
   async createTaskOrExam(item: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/tasks-exams`, {
+      const res = await authFetch(`${API_BASE}/tasks-exams`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(item),
@@ -662,7 +823,7 @@ export const apiClient = {
 
   async updateTaskOrExam(id: string, updates: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/tasks-exams/${id}`, {
+      const res = await authFetch(`${API_BASE}/tasks-exams/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates),
@@ -675,7 +836,7 @@ export const apiClient = {
 
   async deleteTaskOrExam(id: string): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/tasks-exams/${id}`, {
+      const res = await authFetch(`${API_BASE}/tasks-exams/${id}`, {
         method: 'DELETE',
       });
       return res.ok;
@@ -687,7 +848,7 @@ export const apiClient = {
   // Attendance actions
   async createAttendance(record: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/attendance`, {
+      const res = await authFetch(`${API_BASE}/attendance`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(record),
@@ -700,7 +861,7 @@ export const apiClient = {
 
   async updateAttendance(id: string, updates: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/attendance/${id}`, {
+      const res = await authFetch(`${API_BASE}/attendance/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates),
@@ -713,7 +874,7 @@ export const apiClient = {
 
   async deleteAttendance(id: string): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/attendance/${id}`, {
+      const res = await authFetch(`${API_BASE}/attendance/${id}`, {
         method: 'DELETE',
       });
       return res.ok;
@@ -724,7 +885,7 @@ export const apiClient = {
 
   async updateSubject(id: string, updates: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/subjects/${id}`, {
+      const res = await authFetch(`${API_BASE}/subjects/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates),
@@ -737,7 +898,7 @@ export const apiClient = {
 
   async deleteSubject(id: string): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/subjects/${id}`, {
+      const res = await authFetch(`${API_BASE}/subjects/${id}`, {
         method: 'DELETE',
       });
       return res.ok;
@@ -749,7 +910,7 @@ export const apiClient = {
   // Campuses (per college)
   async createCampus(campus: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/campuses`, {
+      const res = await authFetch(`${API_BASE}/campuses`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(campus),
@@ -762,7 +923,7 @@ export const apiClient = {
 
   async updateCampus(id: string, updates: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/campuses/${id}`, {
+      const res = await authFetch(`${API_BASE}/campuses/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates),
@@ -775,7 +936,7 @@ export const apiClient = {
 
   async deleteCampus(id: string): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/campuses/${id}`, {
+      const res = await authFetch(`${API_BASE}/campuses/${id}`, {
         method: 'DELETE',
       });
       return res.ok;
@@ -787,7 +948,7 @@ export const apiClient = {
   // School Cycles (per college)
   async createSchoolCycle(cycle: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/school-cycles`, {
+      const res = await authFetch(`${API_BASE}/school-cycles`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(cycle),
@@ -800,7 +961,7 @@ export const apiClient = {
 
   async updateSchoolCycle(id: string, updates: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/school-cycles/${id}`, {
+      const res = await authFetch(`${API_BASE}/school-cycles/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates),
@@ -813,7 +974,7 @@ export const apiClient = {
 
   async deleteSchoolCycle(id: string): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/school-cycles/${id}`, {
+      const res = await authFetch(`${API_BASE}/school-cycles/${id}`, {
         method: 'DELETE',
       });
       return res.ok;
@@ -825,7 +986,7 @@ export const apiClient = {
   // Calendar Days (per college)
   async createCalendarDay(day: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/calendar-days`, {
+      const res = await authFetch(`${API_BASE}/calendar-days`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(day),
@@ -838,7 +999,7 @@ export const apiClient = {
 
   async updateCalendarDay(id: string, updates: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/calendar-days/${id}`, {
+      const res = await authFetch(`${API_BASE}/calendar-days/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates),
@@ -851,7 +1012,7 @@ export const apiClient = {
 
   async deleteCalendarDay(id: string): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/calendar-days/${id}`, {
+      const res = await authFetch(`${API_BASE}/calendar-days/${id}`, {
         method: 'DELETE',
       });
       return res.ok;
@@ -863,7 +1024,7 @@ export const apiClient = {
   // Group Schedules (per college)
   async saveGroupSchedule(schedule: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/group-schedules`, {
+      const res = await authFetch(`${API_BASE}/group-schedules`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(schedule),
@@ -876,7 +1037,7 @@ export const apiClient = {
 
   async deleteGroupSchedule(id: string): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/group-schedules/${id}`, {
+      const res = await authFetch(`${API_BASE}/group-schedules/${id}`, {
         method: 'DELETE',
       });
       return res.ok;
@@ -888,7 +1049,7 @@ export const apiClient = {
   // Monthly Tuitions (per college)
   async saveMonthlyTuition(record: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/monthly-tuitions`, {
+      const res = await authFetch(`${API_BASE}/monthly-tuitions`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(record),
@@ -902,7 +1063,7 @@ export const apiClient = {
   // Billing Concepts (per college)
   async createBillingConcept(concept: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/billing-concepts`, {
+      const res = await authFetch(`${API_BASE}/billing-concepts`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(concept),
@@ -915,7 +1076,7 @@ export const apiClient = {
 
   async updateBillingConcept(id: string, updates: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/billing-concepts/${id}`, {
+      const res = await authFetch(`${API_BASE}/billing-concepts/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates),
@@ -928,7 +1089,7 @@ export const apiClient = {
 
   async deleteBillingConcept(id: string): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/billing-concepts/${id}`, {
+      const res = await authFetch(`${API_BASE}/billing-concepts/${id}`, {
         method: 'DELETE',
       });
       return res.ok;
@@ -940,7 +1101,7 @@ export const apiClient = {
   // Student Discounts (Descuentos y Becas per college)
   async createStudentDiscount(discount: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/student-discounts`, {
+      const res = await authFetch(`${API_BASE}/student-discounts`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(discount),
@@ -953,7 +1114,7 @@ export const apiClient = {
 
   async updateStudentDiscount(id: string, updates: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/student-discounts/${id}`, {
+      const res = await authFetch(`${API_BASE}/student-discounts/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates),
@@ -966,7 +1127,7 @@ export const apiClient = {
 
   async deleteStudentDiscount(id: string): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/student-discounts/${id}`, {
+      const res = await authFetch(`${API_BASE}/student-discounts/${id}`, {
         method: 'DELETE',
       });
       return res.ok;
@@ -978,7 +1139,7 @@ export const apiClient = {
   // Evaluation Concepts, Saved Periods & Student Evaluations (per college)
   async createEvaluationConcept(concept: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/evaluation-concepts`, {
+      const res = await authFetch(`${API_BASE}/evaluation-concepts`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(concept),
@@ -991,7 +1152,7 @@ export const apiClient = {
 
   async updateEvaluationConcept(id: string, updates: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/evaluation-concepts/${id}`, {
+      const res = await authFetch(`${API_BASE}/evaluation-concepts/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates),
@@ -1004,7 +1165,7 @@ export const apiClient = {
 
   async deleteEvaluationConcept(id: string): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/evaluation-concepts/${id}`, {
+      const res = await authFetch(`${API_BASE}/evaluation-concepts/${id}`, {
         method: 'DELETE',
       });
       return res.ok;
@@ -1015,7 +1176,7 @@ export const apiClient = {
 
   async saveEvaluationPeriod(period: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/evaluation-periods`, {
+      const res = await authFetch(`${API_BASE}/evaluation-periods`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(period),
@@ -1028,7 +1189,7 @@ export const apiClient = {
 
   async deleteEvaluationPeriod(id: string): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/evaluation-periods/${id}`, {
+      const res = await authFetch(`${API_BASE}/evaluation-periods/${id}`, {
         method: 'DELETE',
       });
       return res.ok;
@@ -1039,7 +1200,7 @@ export const apiClient = {
 
   async saveStudentEvaluation(entry: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/student-evaluations`, {
+      const res = await authFetch(`${API_BASE}/student-evaluations`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(entry),
@@ -1052,7 +1213,7 @@ export const apiClient = {
 
   async deleteStudentEvaluation(id: string): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/student-evaluations/${id}`, {
+      const res = await authFetch(`${API_BASE}/student-evaluations/${id}`, {
         method: 'DELETE',
       });
       return res.ok;
@@ -1064,7 +1225,7 @@ export const apiClient = {
   // Activity Logs
   async createActivityLog(log: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/activity-logs`, {
+      const res = await authFetch(`${API_BASE}/activity-logs`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(log),
@@ -1089,7 +1250,7 @@ export const apiClient = {
 
   async createCafeteriaProduct(product: any): Promise<any | null> {
     try {
-      const res = await fetch(`${API_BASE}/cafeteria/products`, {
+      const res = await authFetch(`${API_BASE}/cafeteria/products`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(product),
@@ -1103,7 +1264,7 @@ export const apiClient = {
 
   async updateCafeteriaProduct(id: string, updates: any): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/cafeteria/products/${id}`, {
+      const res = await authFetch(`${API_BASE}/cafeteria/products/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates),
@@ -1116,7 +1277,7 @@ export const apiClient = {
 
   async deleteCafeteriaProduct(id: string): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/cafeteria/products/${id}`, {
+      const res = await authFetch(`${API_BASE}/cafeteria/products/${id}`, {
         method: 'DELETE',
       });
       return res.ok;
@@ -1143,7 +1304,7 @@ export const apiClient = {
 
   async createCafeteriaOrder(order: any): Promise<any | null> {
     try {
-      const res = await fetch(`${API_BASE}/cafeteria/orders`, {
+      const res = await authFetch(`${API_BASE}/cafeteria/orders`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(order),
@@ -1157,7 +1318,7 @@ export const apiClient = {
 
   async updateCafeteriaOrderStatus(id: string, estado: string): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/cafeteria/orders/${id}/status`, {
+      const res = await authFetch(`${API_BASE}/cafeteria/orders/${id}/status`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ estado }),
@@ -1177,7 +1338,7 @@ export const apiClient = {
     entregadoPor?: string;
   }): Promise<{ success: boolean; validMatch?: boolean; message?: string; order?: any }> {
     try {
-      const res = await fetch(`${API_BASE}/cafeteria/orders/${params.orderId}/deliver`, {
+      const res = await authFetch(`${API_BASE}/cafeteria/orders/${params.orderId}/deliver`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params),

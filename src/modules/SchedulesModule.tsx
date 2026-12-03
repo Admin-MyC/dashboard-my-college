@@ -483,7 +483,12 @@ export const SchedulesModule: React.FC = () => {
 
   const collegeCampuses = campuses.filter((c) => c.colegioId === activeCollege.id && c.activo);
   const hasMultipleCampuses = collegeCampuses.length > 1;
-  const activeCycle = schoolCycles.find((c) => c.colegioId === activeCollege.id && c.activo);
+  const collegeCycles = schoolCycles.filter((c) => c.colegioId === activeCollege.id);
+  const [selectedCycleId, setSelectedCycleId] = useState<string>(() => {
+    const act = collegeCycles.find((c) => c.activo) || collegeCycles[0];
+    return act?.id || '';
+  });
+  const activeCycle = collegeCycles.find((c) => c.id === selectedCycleId) || collegeCycles.find((c) => c.activo) || collegeCycles[0];
 
   const collegeSubjects = subjects.filter((s) => s.colegioId === activeCollege.id);
   const collegeTeachersAll = teachers.filter((t) => t.colegioId === activeCollege.id);
@@ -503,10 +508,11 @@ export const SchedulesModule: React.FC = () => {
 
   const currentWeekMeta = AVAILABLE_WEEKS[selectedWeekIndex] || AVAILABLE_WEEKS[0];
 
-  // Find current schedule for this level + grade + group + week
+  // Find current schedule for this level + grade + group + week and selected cycle
   const currentSchedule = groupSchedules.find(
     (s) =>
       s.colegioId === activeCollege.id &&
+      (!selectedCycleId || !s.cicloId || s.cicloId === selectedCycleId) &&
       (!s.nivel || s.nivel === activeLevelForSchedule) &&
       s.grado === selectedGrado &&
       s.grupo === selectedGrupo &&
@@ -727,7 +733,7 @@ export const SchedulesModule: React.FC = () => {
     <div className="space-y-6">
       {/* Header */}
       <div
-        className="rounded-2xl p-5 sm:p-6 text-white shadow-md flex flex-col lg:flex-row lg:items-center justify-between gap-4 transition-colors"
+        className="rounded-2xl p-5 sm:p-6 text-white shadow-md transition-colors"
         style={{
           background: `linear-gradient(135deg, ${primaryColor} 0%, ${primaryColor}dd 100%)`,
           borderBottom: `4px solid ${goldColor}`,
@@ -743,7 +749,7 @@ export const SchedulesModule: React.FC = () => {
             </span>
             {activeCycle && (
               <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-200 border border-emerald-400/30">
-                {activeCycle.nombre}
+                {activeCycle.nombre} {activeCycle.activo ? '★ (Activo)' : ''}
               </span>
             )}
           </div>
@@ -756,6 +762,31 @@ export const SchedulesModule: React.FC = () => {
           </p>
         </div>
       </div>
+
+      {/* Cycle Selector Bar below Header */}
+      {collegeCycles.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 bg-white px-3.5 py-2 rounded-xl border border-slate-200 shadow-2xs">
+            <Calendar className="w-4 h-4 text-amber-500" />
+            <div className="text-left">
+              <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                Ciclo Escolar:
+              </label>
+              <select
+                value={selectedCycleId}
+                onChange={(e) => setSelectedCycleId(e.target.value)}
+                className="bg-transparent text-xs font-bold text-slate-800 focus:outline-none cursor-pointer pr-2"
+              >
+                {collegeCycles.map((c) => (
+                  <option key={c.id} value={c.id} className="text-slate-900 bg-white">
+                    {c.nombre} {c.activo ? '★ (Activo)' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Panel de Activación / Desactivación del Horario (Llenado y Consulta para Drive) */}
       <div

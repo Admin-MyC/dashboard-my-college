@@ -128,7 +128,25 @@ export const BillingCorteModule: React.FC<BillingCorteModuleProps> = ({
     billingConcepts,
     studentDiscounts,
     getEffectiveStudentPrice,
+    schoolCycles,
   } = useApp();
+
+  const collegeCycles = useMemo(() => {
+    return schoolCycles.filter((c) => c.colegioId === activeCollege?.id);
+  }, [schoolCycles, activeCollege?.id]);
+
+  const [selectedCycleId, setSelectedCycleId] = useState<string>(() => {
+    const act = schoolCycles.find((c) => c.colegioId === activeCollege?.id && c.activo);
+    return act?.id || schoolCycles.find((c) => c.colegioId === activeCollege?.id)?.id || '';
+  });
+
+  const activeCycle = useMemo(() => {
+    return (
+      collegeCycles.find((c) => c.id === selectedCycleId) ||
+      collegeCycles.find((c) => c.activo) ||
+      collegeCycles[0]
+    );
+  }, [collegeCycles, selectedCycleId]);
 
   const [searchTerm, setSearchTerm] = useState('');
   const [filterEstado, setFilterEstado] = useState<'todos' | 'al_corriente' | 'con_adeudo'>('todos');
@@ -144,7 +162,7 @@ export const BillingCorteModule: React.FC<BillingCorteModuleProps> = ({
   // Reiniciar a la primera página al cambiar filtros o tamaño de página
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchTerm, filterEstado, filterNivel, filterFactura, itemsPerPage]);
+  }, [searchTerm, filterEstado, filterNivel, filterFactura, itemsPerPage, selectedCycleId]);
 
   // Alumnos activos del colegio
   const collegeStudents = useMemo(() => {
@@ -182,15 +200,35 @@ export const BillingCorteModule: React.FC<BillingCorteModuleProps> = ({
     return collegeConcepts.filter((c) => Boolean(c.esRecurrenteMensual) || isMonthlyKeyword(c.concepto));
   }, [collegeConcepts]);
 
+  // Meses relevantes derivados del ciclo escolar seleccionado
+  const relevantMonths = useMemo(() => {
+    if (!activeCycle?.fechaInicioClases || !activeCycle?.fechaFinClases) {
+      return [
+        { clave: '2026-10', etiqueta: 'Octubre 2026' },
+        { clave: '2026-09', etiqueta: 'Septiembre 2026' },
+        { clave: '2026-08', etiqueta: 'Agosto 2026' },
+      ];
+    }
+    const start = new Date(activeCycle.fechaInicioClases + 'T12:00:00');
+    const end = new Date(activeCycle.fechaFinClases + 'T12:00:00');
+    const list: { clave: string; etiqueta: string }[] = [];
+    let cur = new Date(start.getFullYear(), start.getMonth(), 1);
+    const stop = new Date(end.getFullYear(), end.getMonth(), 1);
+    while (cur <= stop && list.length < 24) {
+      const y = cur.getFullYear();
+      const m = String(cur.getMonth() + 1).padStart(2, '0');
+      const clave = `${y}-${m}`;
+      const monthName = cur.toLocaleDateString('es-MX', { month: 'long' });
+      const etiqueta = `${monthName.charAt(0).toUpperCase() + monthName.slice(1)} ${y}`;
+      list.push({ clave, etiqueta });
+      cur.setMonth(cur.getMonth() + 1);
+    }
+    return list.reverse();
+  }, [activeCycle]);
+
   // 1 Renglón por Alumno con Cobros Anidados
   const studentRows = useMemo<StudentBillingCorteRow[]>(() => {
     if (!activeCollege) return [];
-
-    const relevantMonths = [
-      { clave: '2026-10', etiqueta: 'Octubre 2026' },
-      { clave: '2026-09', etiqueta: 'Septiembre 2026' },
-      { clave: '2026-08', etiqueta: 'Agosto 2026' },
-    ];
 
     return collegeStudents.map((student) => {
       const stLevel = inferStudentLevel(student);
@@ -219,12 +257,13 @@ export const BillingCorteModule: React.FC<BillingCorteModuleProps> = ({
             conceptForLevel.id
           );
 
-          // Registro de mensualidad en BD si existe
+          // Registro de mensualidad en BD si existe para este ciclo
           const stored = monthlyTuitions.find(
             (t) =>
               t.colegioId === activeCollege.id &&
               t.estudianteId === student.id &&
-              t.mesClave === m.clave
+              t.mesClave === m.clave &&
+              (!selectedCycleId || !t.cicloId || t.cicloId === selectedCycleId)
           );
 
           const isPaid = Boolean(stored?.pagado);
@@ -569,6 +608,33 @@ export const BillingCorteModule: React.FC<BillingCorteModuleProps> = ({
             </p>
           </div>
         </div>
+      </div>
+
+      {/* Action and Cycle Bar below Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        {collegeCycles.length > 0 ? (
+          <div className="flex items-center gap-2 bg-white px-3.5 py-2 rounded-2xl border border-slate-200 shadow-2xs">
+            <Calendar className="w-4 h-4 text-slate-500" />
+            <div className="text-left">
+              <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                Ciclo Escolar:
+              </label>
+              <select
+                value={selectedCycleId}
+                onChange={(e) => setSelectedCycleId(e.target.value)}
+                className="bg-transparent text-xs font-bold text-slate-900 focus:outline-none cursor-pointer pr-1"
+              >
+                {collegeCycles.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.nombre} {c.activo ? '★ (Activo)' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        ) : (
+          <div />
+        )}
 
         {/* Botón de Exportación de Corte */}
         <button

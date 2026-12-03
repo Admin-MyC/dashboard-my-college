@@ -45,13 +45,14 @@ git push -u origin main
 1. Ve a [vercel.com](https://vercel.com) e inicia sesión con tu cuenta de GitHub.
 2. Haz clic en **Add New Project** e importa tu repositorio `my-college`.
 3. Vercel detectará automáticamente la configuración Vite y las funciones Serverless en `/api`.
-4. **IMPORTANTE (Conexión a Base de Datos en Vercel):**
+4. **IMPORTANTE (Conexión a Base de Datos y Cifrado en Vercel):**
    - Antes o después del despliegue, ve a **Settings > Environment Variables** en tu proyecto de Vercel.
-   - Agrega la variable:
-     - **Key:** `MONGODB_URI`
-     - **Value:** Tu cadena de conexión de MongoDB Atlas (ej. `mongodb+srv://...`).
-   - Esto permite que cada inicio de sesión desde `dashboard.mycollege.com.mx` consulte en tiempo real a MongoDB Atlas para verificar que el usuario esté registrado, su estatus activo y su contraseña.
-5. Haz clic en **Deploy** (o Redeploy si agregaste la variable después).
+   - Agrega las variables requeridas:
+     - **Key:** `MONGODB_URI` — **Value:** Tu cadena de conexión de MongoDB Atlas (ej. `mongodb+srv://...`).
+     - **Key:** `DATA_ENCRYPTION_KEY` — **Value:** **Exactamente la misma clave de 64 caracteres hexadecimales** configurada en AI Studio / tu servidor principal para cifrado AES-256-GCM.
+     - *(Opcional recomendado)* `SESSION_SECRET` — Misma cadena secreta aleatoria (>= 32 caracteres) entre instancias si deseas fijar la firma de sesión por entorno (si se omite, el servidor la sincroniza automáticamente en MongoDB).
+   - **CRÍTICO:** Si AI Studio y `dashboard.mycollege.com.mx` (Vercel) comparten la misma base de datos MongoDB Atlas, **ambos deben tener exactamente el mismo `DATA_ENCRYPTION_KEY`**; de lo contrario, los usuarios cifrados desde un entorno no podrán iniciar sesión en el otro cuando se actualice la base de datos.
+5. Haz clic en **Deploy** (o Redeploy si agregaste las variables después).
 6. Para conectar tu propio dominio (ej. `dashboard.mycollege.com.mx`):
    - Ve a **Settings > Domains** en tu proyecto de Vercel.
    - Agrega tu subdominio o dominio y configura el registro CNAME que indica Vercel.
@@ -70,6 +71,7 @@ Para que el backend procese las peticiones a MongoDB:
    - **Start Command:** `npm run start` (o `node dist/server.js` / `npx tsx server.ts`)
 5. En **Environment Variables**:
    - `MONGODB_URI`: Tu URL de MongoDB Atlas.
+   - `DATA_ENCRYPTION_KEY`: **Exactamente la misma clave** usada en AI Studio / Vercel.
    - `NODE_ENV`: `production`
    - `PORT`: `3000` (o el asignado por Render)
 6. Haz clic en **Create Web Service**.

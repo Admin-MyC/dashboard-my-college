@@ -89,27 +89,29 @@ export function isValidStudentUsername(
 ): boolean {
   if (!usuarioLogin || typeof usuarioLogin !== 'string') return false;
   const clean = usuarioLogin.trim();
-  if (!clean) return false;
-  if (clean.includes('-')) return false;
+  if (!clean || clean.length < 4) return false;
+  if (clean.startsWith('enc:v1:') || clean.includes('@') || /\s/.test(clean)) return false;
+  if (/^[A-Z]{2,4}\d{4}$/.test(clean)) return false;
+  if (/^[A-Z]{2,5}-\d{4}/i.test(clean)) return false;
   if (matricula && clean.toLowerCase() === matricula.trim().toLowerCase()) {
     return false;
   }
-  return /^[a-z]+[0-9]{4}$/i.test(clean);
+  return /^[a-zA-Z0-9._-]+$/.test(clean);
 }
 
 /**
- * Validates whether a password is a generated alphanumeric password of >= 8 chars
+ * Validates whether a password is a generated or custom password of >= 6 chars
  * and NOT a generic placeholder like 'admin123' or '123456'.
  */
 export function isValidStudentPassword(password?: string): boolean {
   if (!password || typeof password !== 'string') return false;
   const clean = password.trim();
-  if (clean.length < 8) return false;
+  if (clean.startsWith('enc:v1:')) return true;
+  if (/^\$2[abxy]\$\d{2}\$[./A-Za-z0-9]{53}$/.test(clean)) return true;
+  if (clean.length < 6) return false;
   const forbidden = ['admin123', '123456', '12345678', 'password'];
   if (forbidden.includes(clean.toLowerCase())) return false;
-  const hasLetter = /[a-zA-Z]/.test(clean);
-  const hasNumber = /[0-9]/.test(clean);
-  return hasLetter && hasNumber;
+  return true;
 }
 
 /**
@@ -143,6 +145,10 @@ export function ensureStudentCredentials(
   let usuarioLogin = student.usuarioLogin?.trim() || '';
   let password = student.password?.trim() || '';
   let wasUpdated = false;
+
+  if (usuarioLogin.startsWith('enc:v1:') || password.startsWith('enc:v1:')) {
+    return { usuarioLogin, password, wasUpdated: false };
+  }
 
   if (!isValidStudentUsername(usuarioLogin, student.matricula)) {
     usuarioLogin = known

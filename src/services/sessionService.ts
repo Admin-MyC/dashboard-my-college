@@ -1,4 +1,5 @@
 import { User } from '../types';
+import { getAuthHeaders } from './apiClient';
 
 const SESSION_STORAGE_KEY = 'my_college_current_session_id';
 const LOCAL_SESSIONS_KEY = 'my_college_active_local_sessions';
@@ -188,7 +189,7 @@ export const attemptUserSessionLogin = async (
     const timeoutId = setTimeout(() => controller.abort(), 2500);
     const res = await fetch('/api/sessions/login', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         userId: user.id,
         email: user.correo,
@@ -229,6 +230,22 @@ export const attemptUserSessionLogin = async (
     lastPing: Date.now(),
   });
 
+  // Notify any other open tabs immediately via BroadcastChannel
+  try {
+    const bc = new BroadcastChannel('mycollege_session_channel');
+    bc.postMessage({
+      type: 'NEW_LOGIN',
+      userId: user.id,
+      userEmail: user.correo,
+      sessionId,
+    });
+    setTimeout(() => {
+      try {
+        bc.close();
+      } catch {}
+    }, 100);
+  } catch {}
+
   return { success: true, sessionId };
 };
 
@@ -239,9 +256,26 @@ export const startSessionHeartbeat = (
   const sessionId = getOrCreateSessionId();
   if (!sessionId) return () => {};
 
+  let isTerminated = false;
+  const terminateNow = (reason: string) => {
+    if (isTerminated) return;
+    isTerminated = true;
+    onTerminated(reason);
+  };
+
   const ping = async () => {
+    if (isTerminated) return;
+
+    // Check if another local session took over
+    const localSess = getLocalActiveSession(user.id, user.correo);
+    if (localSess && localSess.sessionId !== sessionId) {
+      terminateNow('Tu sesión ha sido cerrada porque se inició sesión en otro dispositivo.');
+      return;
+    }
+
     const now = Date.now();
     const device = getDeviceDescription();
+
     // Update local storage
     setLocalActiveSession({
       sessionId,
@@ -251,11 +285,11 @@ export const startSessionHeartbeat = (
       lastPing: now,
     });
 
-    // Update server
+    // Update server & check if server revoked our session
     try {
       const res = await fetch('/api/sessions/heartbeat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           userId: user.id,
           email: user.correo,
@@ -266,18 +300,44 @@ export const startSessionHeartbeat = (
       });
       if (res.ok) {
         const data = await res.json();
-        if (data.valid === false && data.reason === 'INACTIVE_USER') {
-          onTerminated('Tu cuenta ha sido marcada como inactiva');
+        if (data.valid === false) {
+          if (data.reason === 'INACTIVE_USER') {
+            terminateNow('Tu cuenta ha sido marcada como inactiva por la institución.');
+          } else {
+            terminateNow(data.message || 'Tu sesión ha sido cerrada porque se inició sesión en otro dispositivo.');
+          }
         }
+      } else if (res.status === 401) {
+        terminateNow('Tu sesión expiró o el servidor fue actualizado. Inicia sesión nuevamente.');
       }
     } catch {
       // ignore transient network hiccups
     }
   };
 
-  // Immediate ping then every 10 seconds
+  // Immediate ping then every 5 seconds for fast response
   ping();
-  const intervalId = setInterval(ping, 10000);
+  const intervalId = setInterval(ping, 5000);
+
+  // Instant check on tab focus or visibility
+  const handleVisibilityOrFocus = () => {
+    if (document.visibilityState === 'visible') {
+      ping();
+    }
+  };
+  window.addEventListener('focus', handleVisibilityOrFocus);
+  document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
+  // Cross-tab storage listener (reacts in ~0ms if another tab overwrites the active session)
+  const handleStorageEvent = (e: StorageEvent) => {
+    if (e.key === LOCAL_SESSIONS_KEY || e.key === SESSION_STORAGE_KEY) {
+      const current = getLocalActiveSession(user.id, user.correo);
+      if (current && current.sessionId !== sessionId) {
+        terminateNow('Tu sesión ha sido cerrada porque se inició sesión en otro dispositivo.');
+      }
+    }
+  };
+  window.addEventListener('storage', handleStorageEvent);
 
   // Cross-tab broadcast listener
   let bc: BroadcastChannel | null = null;
@@ -290,7 +350,7 @@ export const startSessionHeartbeat = (
         data?.userId?.toLowerCase() === user.id.toLowerCase() &&
         data?.sessionId !== sessionId
       ) {
-        onTerminated('Usuario con sesíon activa en otro dispositivo');
+        terminateNow('Tu sesión ha sido cerrada porque se inició sesión en otro dispositivo.');
       }
     };
   } catch {
@@ -299,6 +359,9 @@ export const startSessionHeartbeat = (
 
   return () => {
     clearInterval(intervalId);
+    window.removeEventListener('focus', handleVisibilityOrFocus);
+    document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.removeEventListener('storage', handleStorageEvent);
     if (bc) bc.close();
   };
 };
@@ -311,7 +374,7 @@ export const terminateUserSession = async (user: User) => {
   try {
     await fetch('/api/sessions/logout', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         userId: user.id,
         email: user.correo,

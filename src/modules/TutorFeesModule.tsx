@@ -38,6 +38,7 @@ interface FeeItem {
   montoOriginal?: number;
   descuentoAplicado?: number;
   descuentoDetalle?: string;
+  incluyeComision?: boolean;
   fechaVencimiento: string;
   estatus: 'pagado' | 'pendiente' | 'proximo';
   folioComprobante?: string;
@@ -263,10 +264,16 @@ export const TutorFeesModule: React.FC<TutorFeesProps> = ({
         const isMonthly = Boolean(c.esRecurrenteMensual) || c.concepto.toLowerCase().includes('colegiatura');
         const monthlyPaidRecord = isMonthly ? studentMonthlyRecords.find((m) => m.pagado) : null;
 
+        const publishedTotal = calculatePlatformFee(
+          c.precio,
+          platformFeeConfig,
+          c.colegioId || college?.id
+        ).montoTotal;
+
         const effective = getEffectiveStudentPrice(
           c.colegioId,
           activeStudent.id,
-          c.precio,
+          publishedTotal,
           c.id
         );
 
@@ -276,6 +283,9 @@ export const TutorFeesModule: React.FC<TutorFeesProps> = ({
             concepto: c.concepto,
             descripcion: c.descripcion,
             monto: effective.finalPrice,
+            incluyeComision: true,
+            montoOriginal: effective.discountAmount > 0 ? publishedTotal : undefined,
+            descuentoAplicado: effective.discountAmount > 0 ? effective.discountAmount : undefined,
             fechaVencimiento: c.fechaVencimiento || '2026-10-10',
             estatus: 'pagado' as const,
             fechaPago: monthlyPaidRecord.fechaPago || '2026-10-27',
@@ -291,7 +301,8 @@ export const TutorFeesModule: React.FC<TutorFeesProps> = ({
           concepto: c.concepto,
           descripcion: c.descripcion,
           monto: effective.finalPrice,
-          montoOriginal: effective.discountAmount > 0 ? c.precio : undefined,
+          incluyeComision: true,
+          montoOriginal: effective.discountAmount > 0 ? publishedTotal : undefined,
           descuentoAplicado: effective.discountAmount > 0 ? effective.discountAmount : undefined,
           descuentoDetalle:
             effective.appliedDiscounts.length > 0
@@ -343,17 +354,24 @@ export const TutorFeesModule: React.FC<TutorFeesProps> = ({
             }
           }
 
+          const publishedRawTotal = calculatePlatformFee(
+            r.monto,
+            platformFeeConfig,
+            activeStudent?.colegioId || college?.id
+          ).montoTotal;
+
           const effective = getEffectiveStudentPrice(
             activeStudent?.colegioId || college?.id || '',
             activeStudent?.id || '',
-            r.monto,
+            publishedRawTotal,
             r.id
           );
           if (effective.discountAmount > 0) {
             return {
               ...r,
               monto: effective.finalPrice,
-              montoOriginal: r.monto,
+              incluyeComision: true,
+              montoOriginal: publishedRawTotal,
               descuentoAplicado: effective.discountAmount,
               descuentoDetalle: effective.appliedDiscounts
                 .map(
@@ -375,17 +393,23 @@ export const TutorFeesModule: React.FC<TutorFeesProps> = ({
       const hasInscriptionFee = mergedList.some((f) => f.id.startsWith('f-inscripcion-'));
       if (!hasInscriptionFee) {
         const baseInscripcion = matchingPreenrollment?.montoTotalInscripcion || 3500;
+        const publishedInscripcionTotal = calculatePlatformFee(
+          baseInscripcion,
+          platformFeeConfig,
+          activeStudent.colegioId || college?.id
+        ).montoTotal;
         const effective = getEffectiveStudentPrice(
           activeStudent.colegioId || college?.id || '',
           activeStudent.id,
-          baseInscripcion,
+          publishedInscripcionTotal,
           'inscripcion'
         );
         const inscripcionItem: FeeItem = {
           id: `f-inscripcion-${activeStudent.id}`,
           concepto: `Cuota de Inscripción Oficial Ciclo Escolar 2026-2027 (${activeStudent.grado})`,
           monto: effective.finalPrice,
-          montoOriginal: effective.discountAmount > 0 ? baseInscripcion : undefined,
+          incluyeComision: true,
+          montoOriginal: effective.discountAmount > 0 ? publishedInscripcionTotal : undefined,
           descuentoAplicado: effective.discountAmount > 0 ? effective.discountAmount : undefined,
           descuentoDetalle:
             effective.appliedDiscounts.length > 0
@@ -407,18 +431,28 @@ export const TutorFeesModule: React.FC<TutorFeesProps> = ({
       }
     }
     return mergedList;
-  }, [activeStudent, fees, matchingPreenrollment, billingConcepts, college?.id, studentDiscounts, monthlyTuitions]);
+  }, [activeStudent, fees, matchingPreenrollment, billingConcepts, college?.id, studentDiscounts, monthlyTuitions, platformFeeConfig]);
 
   const getFinalAmount = (baseMonto: number) =>
     calculatePlatformFee(baseMonto, platformFeeConfig, college?.id).montoTotal;
 
+  const getFeeTotalAmount = (fee: FeeItem) =>
+    fee.incluyeComision ? fee.monto : getFinalAmount(fee.monto);
+
+  const getFeeOriginalAmount = (fee: FeeItem) =>
+    fee.montoOriginal === undefined
+      ? 0
+      : fee.incluyeComision
+      ? fee.montoOriginal
+      : getFinalAmount(fee.montoOriginal);
+
   const totalPaid = studentFees
     .filter((f) => f.estatus === 'pagado')
-    .reduce((acc, f) => acc + getFinalAmount(f.monto), 0);
+    .reduce((acc, f) => acc + getFeeTotalAmount(f), 0);
 
   const totalPending = studentFees
     .filter((f) => f.estatus !== 'pagado')
-    .reduce((acc, f) => acc + getFinalAmount(f.monto), 0);
+    .reduce((acc, f) => acc + getFeeTotalAmount(f), 0);
 
   // Helper unificado de guardado permanente en BD (monthlyTuitions) y en almacenamiento de tutor (localStorage)
   const executePayment = (params: {
@@ -487,8 +521,8 @@ export const TutorFeesModule: React.FC<TutorFeesProps> = ({
     addActivityLog({
       modulo: 'Control de Colegiaturas (Tutor)',
       accion: params.authCode ? 'Pago Simulado Aprobado (Modo Prueba)' : wantsInvoice ? 'Pago con Solicitud de Factura' : 'Pago de Colegiatura',
-      detalle: `Pago confirmado para "${paymentModalItem.concepto}" por $${getFinalAmount(
-        paymentModalItem.monto
+      detalle: `Pago confirmado para "${paymentModalItem.concepto}" por $${getFeeTotalAmount(
+        paymentModalItem
       ).toLocaleString('es-MX', { minimumFractionDigits: 2 })} MXN (${params.metodo})${
         params.authCode ? ` [Aut: ${params.authCode}, Txn: ${params.txnId}]` : ''
       } para el alumno ${activeStudent.nombre} ${activeStudent.apellidos}.`,
@@ -591,33 +625,8 @@ export const TutorFeesModule: React.FC<TutorFeesProps> = ({
           </p>
         </div>
 
-        {/* School reference & En Fila Button (hidden on mobile where floating button is active) */}
+        {/* School reference */}
         <div className="flex flex-wrap items-center gap-3 w-full md:w-auto shrink-0">
-          {onTriggerEnFila && isCollegeDriveUsageEnabled(college?.id || null) && (() => {
-            const anyValidatedInDrive = linkedStudents.some((st) =>
-              drivePickupQueue.some(
-                (q) => q.estudianteId === st.id && q.estado === 'en_fila'
-              )
-            );
-            return (
-              <button
-                type="button"
-                onClick={() => onTriggerEnFila()}
-                className={`hidden md:flex items-center gap-2 px-5 py-3 rounded-2xl font-black text-xs sm:text-sm shadow-lg border-2 transition-all cursor-pointer ${
-                  anyValidatedInDrive
-                    ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 border-emerald-200 ring-2 ring-emerald-300/60'
-                    : 'bg-amber-400 hover:bg-amber-300 text-slate-950 border-amber-200'
-                }`}
-              >
-                <Car className="w-5 h-5" />
-                <span>
-                  {anyValidatedInDrive
-                    ? '✓ En Fila (Listo para Recoger en Escuela)'
-                    : 'En Fila (Recoger en Escuela)'}
-                </span>
-              </button>
-            );
-          })()}
           {college && (
             <div className="bg-white/15 backdrop-blur-md px-4 py-2.5 sm:px-5 sm:py-3 rounded-2xl border border-white/25 flex items-center gap-3 w-full sm:w-auto min-w-0">
               {college.escudoUrl && (
@@ -635,6 +644,35 @@ export const TutorFeesModule: React.FC<TutorFeesProps> = ({
           )}
         </div>
       </div>
+
+      {/* Botón de En Fila colocado debajo del encabezado */}
+      {onTriggerEnFila && isCollegeDriveUsageEnabled(college?.id || null) && (() => {
+        const anyValidatedInDrive = linkedStudents.some((st) =>
+          drivePickupQueue.some(
+            (q) => q.estudianteId === st.id && q.estado === 'en_fila'
+          )
+        );
+        return (
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => onTriggerEnFila()}
+              className={`hidden md:flex items-center gap-2 px-5 py-3 rounded-2xl font-black text-xs sm:text-sm shadow-md border-2 transition-all cursor-pointer ${
+                anyValidatedInDrive
+                  ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 border-emerald-200 ring-2 ring-emerald-300/60'
+                  : 'bg-amber-400 hover:bg-amber-300 text-slate-950 border-amber-200'
+              }`}
+            >
+              <Car className="w-5 h-5" />
+              <span>
+                {anyValidatedInDrive
+                  ? '✓ En Fila (Listo para Recoger en Escuela)'
+                  : 'En Fila (Recoger en Escuela)'}
+              </span>
+            </button>
+          </div>
+        );
+      })()}
 
       {/* Child selector if multiple */}
       {linkedStudents.length > 1 && (
@@ -834,7 +872,8 @@ export const TutorFeesModule: React.FC<TutorFeesProps> = ({
         <div className="md:hidden divide-y divide-slate-100">
           {studentFees.map((fee) => {
             const isInvoiceChecked = Boolean(invoiceRequests[fee.id] || fee.solicitaFactura);
-            const finalAmt = getFinalAmount(fee.monto);
+            const finalAmt = getFeeTotalAmount(fee);
+            const originalAmt = getFeeOriginalAmount(fee);
             return (
               <div key={fee.id} className="p-4 space-y-3.5 hover:bg-slate-50/50 transition-colors">
                 {/* Encabezado del Concepto + Estatus */}
@@ -925,7 +964,7 @@ export const TutorFeesModule: React.FC<TutorFeesProps> = ({
                     {fee.montoOriginal && fee.descuentoAplicado ? (
                       <div className="flex flex-col items-end">
                         <span className="text-[11px] text-slate-400 line-through font-mono">
-                          ${getFinalAmount(fee.montoOriginal).toLocaleString('es-MX', { minimumFractionDigits: 2 })}
+                          ${originalAmt.toLocaleString('es-MX', { minimumFractionDigits: 2 })}
                         </span>
                         <span className="font-display font-black text-base text-emerald-700 font-mono">
                           ${finalAmt.toLocaleString('es-MX', { minimumFractionDigits: 2 })} MXN
@@ -1050,10 +1089,10 @@ export const TutorFeesModule: React.FC<TutorFeesProps> = ({
                       {fee.montoOriginal && fee.descuentoAplicado ? (
                         <div className="flex flex-col items-end">
                           <span className="text-xs text-slate-400 line-through font-mono">
-                            ${getFinalAmount(fee.montoOriginal).toLocaleString('es-MX', { minimumFractionDigits: 2 })}
+                            ${getFeeOriginalAmount(fee).toLocaleString('es-MX', { minimumFractionDigits: 2 })}
                           </span>
                           <span className="font-mono font-black text-sm text-emerald-700">
-                            ${getFinalAmount(fee.monto).toLocaleString('es-MX', { minimumFractionDigits: 2 })} MXN
+                            ${getFeeTotalAmount(fee).toLocaleString('es-MX', { minimumFractionDigits: 2 })} MXN
                           </span>
                           <span className="text-[10px] text-emerald-800 font-extrabold bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded mt-0.5">
                             Beca: -${fee.descuentoAplicado.toLocaleString('es-MX', { minimumFractionDigits: 2 })}
@@ -1061,7 +1100,7 @@ export const TutorFeesModule: React.FC<TutorFeesProps> = ({
                         </div>
                       ) : (
                         <span className="font-mono font-black text-sm text-slate-900">
-                          ${getFinalAmount(fee.monto).toLocaleString('es-MX', { minimumFractionDigits: 2 })} MXN
+                          ${getFeeTotalAmount(fee).toLocaleString('es-MX', { minimumFractionDigits: 2 })} MXN
                         </span>
                       )}
                     </td>
@@ -1151,7 +1190,8 @@ export const TutorFeesModule: React.FC<TutorFeesProps> = ({
 
             {/* Concept & Total Amount (commission already integrated, no separate commission concept shown) */}
             {(() => {
-              const totalConComision = getFinalAmount(paymentModalItem.monto);
+              const totalConComision = getFeeTotalAmount(paymentModalItem);
+              const precioOriginalConComision = getFeeOriginalAmount(paymentModalItem);
               return (
                 <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
                   <div className="space-y-0.5">
@@ -1163,11 +1203,11 @@ export const TutorFeesModule: React.FC<TutorFeesProps> = ({
                     <div className="space-y-1 py-1.5 border-t border-slate-200 text-xs">
                       <div className="flex justify-between text-slate-500">
                         <span>Precio original:</span>
-                        <span className="font-mono line-through">${paymentModalItem.montoOriginal.toFixed(2)} MXN</span>
+                        <span className="font-mono line-through">${precioOriginalConComision.toLocaleString('es-MX', { minimumFractionDigits: 2 })} MXN</span>
                       </div>
                       <div className="flex justify-between text-emerald-700 font-bold">
                         <span>Beca / Descuento autorizado:</span>
-                        <span className="font-mono">-${paymentModalItem.descuentoAplicado.toFixed(2)} MXN</span>
+                        <span className="font-mono">-${paymentModalItem.descuentoAplicado.toLocaleString('es-MX', { minimumFractionDigits: 2 })} MXN</span>
                       </div>
                       {paymentModalItem.descuentoDetalle && (
                         <div className="text-[10px] text-emerald-800 font-medium italic">
@@ -1275,7 +1315,7 @@ export const TutorFeesModule: React.FC<TutorFeesProps> = ({
             {/* Inyección automática de simulador de pagos cuando el colegio está en Modo Prueba */}
             {college?.modoPrueba && (
               <PaymentGatewaySimulator
-                monto={getFinalAmount(paymentModalItem.monto)}
+                monto={getFeeTotalAmount(paymentModalItem)}
                 concepto={paymentModalItem.concepto}
                 onSimulateSuccess={handleSimulatedPaymentSuccess}
               />
@@ -1297,7 +1337,7 @@ export const TutorFeesModule: React.FC<TutorFeesProps> = ({
                   <CreditCard className="w-4 h-4 text-emerald-200" />
                   <span>
                     Confirmar y Pagar $
-                    {getFinalAmount(paymentModalItem.monto).toLocaleString('es-MX', {
+                    {getFeeTotalAmount(paymentModalItem).toLocaleString('es-MX', {
                       minimumFractionDigits: 2,
                     })}{' '}
                     MXN
@@ -1349,7 +1389,7 @@ export const TutorFeesModule: React.FC<TutorFeesProps> = ({
               <div className="pt-2 border-t border-dashed border-amber-300 flex items-center justify-between text-sm">
                 <span className="font-bold">TOTAL PAGADO:</span>
                 <span className="font-black text-emerald-800 font-mono">
-                  ${getFinalAmount(receiptItem.monto).toLocaleString('es-MX', { minimumFractionDigits: 2 })} MXN
+                  ${getFeeTotalAmount(receiptItem).toLocaleString('es-MX', { minimumFractionDigits: 2 })} MXN
                 </span>
               </div>
 

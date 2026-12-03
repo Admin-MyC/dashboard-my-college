@@ -33,6 +33,7 @@ import { AVAILABLE_MODULES, College, CollegeModuleId, CollegeOperationType, Paym
 import { createShieldSvg } from '../utils/shieldHelper';
 import { compressImageFile } from '../utils/imageCompressor';
 import { generateTutorUsername, generateRandomPassword } from '../utils/preenrollmentHelper';
+import { addMonthsToIsoDate, getCollegeDemoStatus } from '../utils/demoStatusHelper';
 
 interface Props {
   onNavigateTab: (tab: string) => void;
@@ -75,6 +76,7 @@ export const CollegesModule: React.FC<Props> = ({
     const resolvedPassword = targetAdmin.password || 'a4Km9xP2';
 
     sendEmailNotification({
+      skipBellPanel: true,
       colegioId: collegeId,
       colegioNombre: collegeName,
       destinatarios: [targetAdmin.correo],
@@ -254,6 +256,7 @@ export const CollegesModule: React.FC<Props> = ({
   };
 
   const [newColOperacion, setNewColOperacion] = useState<CollegeOperationType>('demo');
+  const [newColDemoMeses, setNewColDemoMeses] = useState<1 | 2>(1);
   const [newColModoSoporte, setNewColModoSoporte] = useState<boolean>(true);
   const [newColModoPrueba, setNewColModoPrueba] = useState<boolean>(false);
   const [newColPlan, setNewColPlan] = useState<PlanType>('Estándar');
@@ -356,6 +359,7 @@ export const CollegesModule: React.FC<Props> = ({
         nivel: computedNivel,
         niveles: newColNiveles,
         operacion: newColOperacion,
+        demoDuracionMeses: newColOperacion === 'demo' ? newColDemoMeses : 1,
         modoSoporteActivo: newColModoSoporte,
         modoSoporteDesactivadoPermanentemente: !newColModoSoporte,
         plan: newColPlan,
@@ -395,6 +399,7 @@ export const CollegesModule: React.FC<Props> = ({
     setNewColLema('');
     setNewColNiveles(['Primaria']);
     setNewColOperacion('demo');
+    setNewColDemoMeses(1);
     setNewColModoSoporte(true);
     setNewColModoPrueba(false);
     setNewColShield('');
@@ -613,14 +618,40 @@ export const CollegesModule: React.FC<Props> = ({
 
                   {/* Operación & Modo Soporte badges */}
                   <div className="flex flex-col items-end gap-1.5 shrink-0">
-                    {col.operacion === 'demo' ? (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-50 text-amber-800 border border-amber-300">
-                        <Clock className="w-3 h-3 text-amber-600" />
-                        <span>
-                          Operación: Demo (Vence: {col.fechaExpiracionDemo || '1 mes'})
+                    {col.operacion === 'demo' ? (() => {
+                      const dStatus = getCollegeDemoStatus(col);
+                      const monthsLabel = dStatus?.durationMonths === 2 ? '2 Meses' : '1 Mes';
+                      return (
+                        <span
+                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold border ${
+                            dStatus?.expired
+                              ? 'bg-rose-50 text-rose-800 border-rose-300'
+                              : dStatus?.isExpiringSoon10Days
+                              ? 'bg-orange-50 text-orange-800 border-orange-300'
+                              : 'bg-amber-50 text-amber-800 border-amber-300'
+                          }`}
+                        >
+                          <Clock
+                            className={`w-3 h-3 ${
+                              dStatus?.expired
+                                ? 'text-rose-600'
+                                : dStatus?.isExpiringSoon10Days
+                                ? 'text-orange-600'
+                                : 'text-amber-600'
+                            }`}
+                          />
+                          <span>
+                            Operación: Demo {monthsLabel} (
+                            {dStatus?.expired
+                              ? `Expirada el ${dStatus.expirationDate}`
+                              : dStatus?.isExpiringSoon10Days
+                              ? `Últimos ${dStatus.daysRemaining} día(s) · Vence ${dStatus.expirationDate}`
+                              : `Vence: ${dStatus?.expirationDate || col.fechaExpiracionDemo || monthsLabel}`}
+                            )
+                          </span>
                         </span>
-                      </span>
-                    ) : (
+                      );
+                    })() : (
                       <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
                         <CheckCircle2 className="w-3 h-3 text-emerald-600" />
                         <span>Operación: Plan (Permanente)</span>
@@ -1344,16 +1375,28 @@ export const CollegesModule: React.FC<Props> = ({
                       Operación *
                     </label>
                     <select
-                      value={newColOperacion}
-                      onChange={(e) => setNewColOperacion(e.target.value as CollegeOperationType)}
+                      value={newColOperacion === 'plan' ? 'plan' : newColDemoMeses === 2 ? 'demo_2' : 'demo_1'}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val === 'demo_1') {
+                          setNewColOperacion('demo');
+                          setNewColDemoMeses(1);
+                        } else if (val === 'demo_2') {
+                          setNewColOperacion('demo');
+                          setNewColDemoMeses(2);
+                        } else {
+                          setNewColOperacion('plan');
+                        }
+                      }}
                       className="w-full px-3 py-2 text-xs md:text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500"
                     >
-                      <option value="demo">1.- Demo (Duración de 1 mes a partir del alta)</option>
-                      <option value="plan">2.- Plan (Permanente, sin tiempo de expiración)</option>
+                      <option value="demo_1">1.- Demo (Duración de 1 mes a partir del alta)</option>
+                      <option value="demo_2">2.- Demo (Duración de 2 meses a partir del alta)</option>
+                      <option value="plan">3.- Plan (Permanente, sin tiempo de expiración)</option>
                     </select>
                     <span className="text-[11px] text-slate-500 mt-1 block">
                       {newColOperacion === 'demo'
-                        ? 'Duración de 1 mes a partir de la fecha en que se cree el colegio en la plataforma.'
+                        ? `Duración de ${newColDemoMeses === 2 ? '2 meses' : '1 mes'} a partir de la fecha de creación, con alertas los últimos 10 días y bloqueo al vencer.`
                         : 'Operación permanente sin tiempo de expiración.'}
                     </span>
                   </div>
@@ -1741,34 +1784,50 @@ export const CollegesModule: React.FC<Props> = ({
                   Operación
                 </label>
                 <select
-                  value={editingCollege.operacion || 'plan'}
+                  value={
+                    editingCollege.operacion !== 'demo'
+                      ? 'plan'
+                      : editingCollege.demoDuracionMeses === 2
+                      ? 'demo_2'
+                      : 'demo_1'
+                  }
                   onChange={(e) => {
-                    const nextOp = e.target.value as CollegeOperationType;
-                    let nextExp = editingCollege.fechaExpiracionDemo || '';
-                    if (nextOp === 'demo' && !nextExp) {
-                      const base = editingCollege.creadoEn
-                        ? new Date(editingCollege.creadoEn + 'T00:00:00')
-                        : new Date();
-                      const d = new Date(isNaN(base.getTime()) ? Date.now() : base.getTime());
-                      d.setMonth(d.getMonth() + 1);
-                      nextExp = d.toISOString().split('T')[0];
+                    const val = e.target.value;
+                    if (val === 'demo_1' || val === 'demo_2') {
+                      const months: 1 | 2 = val === 'demo_2' ? 2 : 1;
+                      const nextExp = addMonthsToIsoDate(editingCollege.creadoEn, months);
+                      setEditingCollege({
+                        ...editingCollege,
+                        operacion: 'demo',
+                        demoDuracionMeses: months,
+                        fechaExpiracionDemo: nextExp,
+                        montoMensual: 0,
+                      });
+                    } else {
+                      setEditingCollege({
+                        ...editingCollege,
+                        operacion: 'plan',
+                        demoDuracionMeses: 1,
+                        fechaExpiracionDemo: '',
+                      });
                     }
-                    setEditingCollege({
-                      ...editingCollege,
-                      operacion: nextOp,
-                      fechaExpiracionDemo: nextOp === 'demo' ? nextExp : '',
-                    });
                   }}
                   className="w-full px-3 py-2 border rounded-lg"
                 >
-                  <option value="demo">1.- Demo (1 mes a partir de la fecha de alta)</option>
-                  <option value="plan">2.- Plan (Permanente, sin tiempo de expiración)</option>
+                  <option value="demo_1">1.- Demo (1 mes a partir de la fecha de alta)</option>
+                  <option value="demo_2">2.- Demo (2 meses a partir de la fecha de alta)</option>
+                  <option value="plan">3.- Plan (Permanente, sin tiempo de expiración)</option>
                 </select>
                 {editingCollege.operacion === 'demo' && (
-                  <div className="mt-2 flex items-center justify-between gap-2 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-xs text-amber-900">
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-xs text-amber-900">
                     <div>
-                      <span className="font-bold">Vencimiento de Demo (1 mes): </span>
+                      <span className="font-bold">
+                        Vencimiento de Demo ({editingCollege.demoDuracionMeses === 2 ? '2 meses' : '1 mes'}):{' '}
+                      </span>
                       <span className="font-mono">{editingCollege.fechaExpiracionDemo || 'N/A'}</span>
+                      <span className="block text-[10px] text-amber-700 mt-0.5">
+                        Alerta automática los últimos 10 días previos y bloqueo del panel al concluir el periodo.
+                      </span>
                     </div>
                     <input
                       type="date"
@@ -1780,7 +1839,7 @@ export const CollegesModule: React.FC<Props> = ({
                         })
                       }
                       className="px-2 py-1 border border-amber-300 rounded bg-white text-xs font-mono"
-                      title="Fecha de finalización del mes de demostración"
+                      title="Fecha de finalización del periodo de demostración"
                     />
                   </div>
                 )}

@@ -18,6 +18,7 @@ import {
   Pencil,
   FolderPlus,
   ExternalLink,
+  Calendar,
 } from 'lucide-react';
 import {
   Notice,
@@ -102,6 +103,7 @@ export const NoticesModule: React.FC<NoticesModuleProps> = ({ onNavigateTab }) =
     students,
     subjects,
     setPendingCanalizacionForExpediente,
+    schoolCycles,
   } = useApp();
 
   const [isAddOpen, setIsAddOpen] = useState(false);
@@ -118,6 +120,23 @@ export const NoticesModule: React.FC<NoticesModuleProps> = ({ onNavigateTab }) =
     (currentUser?.colegioId
       ? colleges.find((c) => c.id === currentUser.colegioId) || null
       : null);
+
+  const collegeCycles = useMemo(() => {
+    return (schoolCycles || []).filter((c) => c.colegioId === effectiveCollege?.id);
+  }, [schoolCycles, effectiveCollege?.id]);
+
+  const [selectedCycleId, setSelectedCycleId] = useState<string>(() => {
+    const act = (schoolCycles || []).find((c) => c.colegioId === effectiveCollege?.id && c.activo);
+    return act?.id || (schoolCycles || []).find((c) => c.colegioId === effectiveCollege?.id)?.id || '';
+  });
+
+  const activeCycle = useMemo(() => {
+    return (
+      collegeCycles.find((c) => c.id === selectedCycleId) ||
+      collegeCycles.find((c) => c.activo) ||
+      collegeCycles[0]
+    );
+  }, [collegeCycles, selectedCycleId]);
 
   // Detectar registro del docente actual si aplica
   const currentTeacherRecord = useMemo(() => {
@@ -752,11 +771,14 @@ export const NoticesModule: React.FC<NoticesModuleProps> = ({ onNavigateTab }) =
       if (n.colegioId !== effectiveCollege.id && n.colegioId !== 'todos') {
         return false;
       }
+      if (selectedCycleId && n.cicloId && n.cicloId !== selectedCycleId) {
+        return false;
+      }
       return (
         isNoticeAuthoredByCurrentUser(n) || isNoticeReceivedByCurrentUser(n)
       );
     });
-  }, [notices, effectiveCollege.id, currentUser, currentTeacherRecord]);
+  }, [notices, effectiveCollege.id, currentUser, currentTeacherRecord, selectedCycleId]);
 
   const receivedNoticesCount = useMemo(
     () =>
@@ -963,6 +985,7 @@ export const NoticesModule: React.FC<NoticesModuleProps> = ({ onNavigateTab }) =
 
     addNotice({
       colegioId: effectiveCollege.id,
+      cicloId: selectedCycleId || activeCycle?.id,
       titulo: titulo.trim(),
       contenido: contenido.trim(),
       tipoComunicado,
@@ -1059,7 +1082,7 @@ export const NoticesModule: React.FC<NoticesModuleProps> = ({ onNavigateTab }) =
   return (
     <div className="space-y-6">
       <div
-        className="rounded-2xl p-5 sm:p-6 text-white shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition-colors"
+        className="rounded-2xl p-5 sm:p-6 text-white shadow-md transition-colors"
         style={{
           background: `linear-gradient(135deg, ${primaryColor} 0%, ${primaryColor}dd 100%)`,
           borderBottom: `4px solid ${goldColor}`,
@@ -1087,6 +1110,33 @@ export const NoticesModule: React.FC<NoticesModuleProps> = ({ onNavigateTab }) =
             {effectiveCollege.nombre} · Recibe avisos de Administración, Coordinación, Dirección y otros docentes, o emite avisos a tus grupos ({teacherOwnGroups.join(' y ') || 'Asignados'}), canalizaciones e incidencias
           </p>
         </div>
+      </div>
+
+      {/* Action and Cycle Bar below Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        {collegeCycles.length > 0 ? (
+          <div className="flex items-center gap-2 bg-white px-3.5 py-2 rounded-xl border border-slate-200 shadow-2xs">
+            <Calendar className="w-4 h-4 text-amber-500" />
+            <div className="text-left">
+              <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                Ciclo Escolar:
+              </label>
+              <select
+                value={selectedCycleId}
+                onChange={(e) => setSelectedCycleId(e.target.value)}
+                className="bg-transparent text-xs font-bold text-slate-800 focus:outline-none cursor-pointer pr-1"
+              >
+                {collegeCycles.map((c) => (
+                  <option key={c.id} value={c.id} className="text-slate-900 bg-white">
+                    {c.nombre} {c.activo ? '★ (Activo)' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        ) : (
+          <div />
+        )}
 
         {canCreateNotice && (
           <button

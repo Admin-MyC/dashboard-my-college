@@ -17,7 +17,6 @@ import {
   Search,
   Lock,
   Layers,
-  Info,
   Sparkles,
   Building2,
   Globe,
@@ -394,7 +393,7 @@ export const PermissionsModule: React.FC = () => {
           </div>
           <h2 className="font-display font-bold text-xl md:text-2xl text-white flex items-center gap-2">
             <Shield className="w-6 h-6" style={{ color: goldColor }} />
-            Módulo de Permisos y Uso de Drive por Colegio
+            Módulos y Uso de Drive por Colegio
           </h2>
           <p className="text-xs md:text-sm text-slate-200 max-w-2xl">
             Configura los módulos visibles por perfil en cada institución o utiliza la pestaña{' '}
@@ -468,18 +467,6 @@ export const PermissionsModule: React.FC = () => {
             >
               <RotateCcw className="w-3.5 h-3.5" style={{ color: primaryColor }} />
               <span>Restaurar Perfil</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleSavePermissions}
-              className="flex items-center gap-2 px-4 py-2 rounded-xl font-extrabold text-xs shadow-sm transition-all active:scale-98 cursor-pointer"
-              style={{ backgroundColor: goldColor, color: primaryColor }}
-            >
-              <Save className="w-3.5 h-3.5" />
-              <span>
-                Guardar en {selectedCollegeObj ? selectedCollegeObj.nombre : 'Global'}
-              </span>
             </button>
           </div>
         )}
@@ -930,7 +917,7 @@ export const PermissionsModule: React.FC = () => {
                 style={{ backgroundColor: primaryColor }}
               >
                 <Save className="w-3.5 h-3.5" style={{ color: goldColor }} />
-                <span>Guardar para este Colegio</span>
+                <span>Guardar Permisos</span>
               </button>
             </div>
           ) : (
@@ -1274,30 +1261,6 @@ export const PermissionsModule: React.FC = () => {
         ))}
       </div>
 
-      {/* Bottom Sticky Save Bar */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-col sm:flex-row items-center justify-between gap-3">
-        <div className="flex items-center gap-2 text-xs text-slate-600">
-          <Info className="w-4 h-4 text-blue-600 shrink-0" />
-          <span>
-            Los cambios realizados para <strong>{currentRoleDef.label}</strong> se guardan
-            específicamente para{' '}
-            <strong>{selectedCollegeObj ? selectedCollegeObj.nombre : 'la Plantilla Global'}</strong>{' '}
-            y se aplican al instante.
-          </span>
-        </div>
-
-        <button
-          type="button"
-          onClick={handleSavePermissions}
-          className="w-full sm:w-auto flex items-center justify-center gap-2 px-6 py-2.5 rounded-xl font-extrabold text-xs md:text-sm shadow-md transition-all active:scale-98 cursor-pointer"
-          style={{ backgroundColor: goldColor, color: primaryColor }}
-        >
-          <Save className="w-4 h-4" />
-          <span>
-            Guardar Permisos ({selectedCollegeObj ? selectedCollegeObj.nombre : 'Global'})
-          </span>
-        </button>
-      </div>
       </>
       )}
     </div>

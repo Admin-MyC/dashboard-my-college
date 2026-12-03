@@ -27,7 +27,24 @@ interface Props {
 }
 
 export const MyNoticesModule: React.FC<Props> = ({ onNavigateTab, isEmbedded = false }) => {
-  const { activeCollege, currentUser, students, notices } = useApp();
+  const { activeCollege, currentUser, students, notices, schoolCycles } = useApp();
+
+  const collegeCycles = useMemo(() => {
+    return (schoolCycles || []).filter((c) => c.colegioId === activeCollege?.id);
+  }, [schoolCycles, activeCollege?.id]);
+
+  const [selectedCycleId, setSelectedCycleId] = useState<string>(() => {
+    const act = (schoolCycles || []).find((c) => c.colegioId === activeCollege?.id && c.activo);
+    return act?.id || (schoolCycles || []).find((c) => c.colegioId === activeCollege?.id)?.id || '';
+  });
+
+  const activeCycle = useMemo(() => {
+    return (
+      collegeCycles.find((c) => c.id === selectedCycleId) ||
+      collegeCycles.find((c) => c.activo) ||
+      collegeCycles[0]
+    );
+  }, [collegeCycles, selectedCycleId]);
 
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedPriority, setSelectedPriority] = useState<string>('todos');
@@ -100,6 +117,11 @@ export const MyNoticesModule: React.FC<Props> = ({ onNavigateTab, isEmbedded = f
     return notices.filter((n) => {
       // Colegio activo
       if (activeCollege && n.colegioId !== activeCollege.id && n.colegioId !== 'todos') {
+        return false;
+      }
+
+      // Ciclo escolar seleccionado
+      if (selectedCycleId && n.cicloId && n.cicloId !== selectedCycleId) {
         return false;
       }
 
@@ -221,7 +243,7 @@ export const MyNoticesModule: React.FC<Props> = ({ onNavigateTab, isEmbedded = f
 
       return true;
     });
-  }, [notices, activeCollege?.id, currentUser, myStudents, myStudentRecord]);
+  }, [notices, activeCollege?.id, currentUser, myStudents, myStudentRecord, selectedCycleId]);
 
   // 4. Filtrado por búsqueda, prioridad y alumno específico (en caso de tutor con varios hijos)
   const filteredNotices = useMemo(() => {
@@ -362,17 +384,44 @@ export const MyNoticesModule: React.FC<Props> = ({ onNavigateTab, isEmbedded = f
               )}
             </div>
 
-            <div className="bg-white/10 backdrop-blur-md p-4 rounded-2xl border border-white/20 self-start md:self-center text-center shrink-0 min-w-[160px]">
-              <span className="text-[10px] uppercase font-bold text-slate-300 block">
-                Total Recibidos
-              </span>
-              <div className="text-3xl font-display font-black text-white mt-0.5">
-                {profileNotices.length}
+            <div className="flex flex-col sm:flex-row items-center gap-3 self-start md:self-center">
+              <div className="bg-white/10 backdrop-blur-md p-4 rounded-2xl border border-white/20 text-center shrink-0 min-w-[150px]">
+                <span className="text-[10px] uppercase font-bold text-slate-300 block">
+                  Total Recibidos
+                </span>
+                <div className="text-3xl font-display font-black text-white mt-0.5">
+                  {profileNotices.length}
+                </div>
+                <span className="text-[11px] font-semibold text-emerald-300 mt-1 inline-flex items-center gap-1">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>Bandeja verificada</span>
+                </span>
               </div>
-              <span className="text-[11px] font-semibold text-emerald-300 mt-1 inline-flex items-center gap-1">
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span>Bandeja verificada</span>
-              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Cycle Selector Bar below Header */}
+      {collegeCycles.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 bg-white px-3.5 py-2 rounded-2xl border border-slate-200 shadow-2xs">
+            <Calendar className="w-4 h-4 text-amber-500" />
+            <div className="text-left">
+              <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                Ciclo Escolar:
+              </label>
+              <select
+                value={selectedCycleId}
+                onChange={(e) => setSelectedCycleId(e.target.value)}
+                className="bg-transparent text-xs font-bold text-slate-800 focus:outline-none cursor-pointer pr-1"
+              >
+                {collegeCycles.map((c) => (
+                  <option key={c.id} value={c.id} className="text-slate-900 bg-white">
+                    {c.nombre} {c.activo ? '★ (Activo)' : ''}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
         </div>

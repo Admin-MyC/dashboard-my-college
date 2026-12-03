@@ -26,19 +26,23 @@ export const SafeImage: React.FC<SafeImageProps> = ({
   onError,
   ...props
 }) => {
+  const effectiveSrc =
+    fallbackType === 'user' && src && src.includes('images.unsplash.com')
+      ? ''
+      : src;
   const fallbackUrl = getFallbackForType(fallbackType, fallbackText || alt, fallbackExtra);
-  const [currentSrc, setCurrentSrc] = useState<string>(src || fallbackUrl);
-  const [hasError, setHasError] = useState<boolean>(!src);
+  const [currentSrc, setCurrentSrc] = useState<string>(effectiveSrc || fallbackUrl);
+  const [hasError, setHasError] = useState<boolean>(!effectiveSrc);
 
   useEffect(() => {
-    if (!src) {
+    if (!effectiveSrc) {
       setCurrentSrc(fallbackUrl);
       setHasError(true);
     } else {
-      setCurrentSrc(src);
+      setCurrentSrc(effectiveSrc);
       setHasError(false);
     }
-  }, [src, fallbackUrl]);
+  }, [effectiveSrc, fallbackUrl]);
 
   const handleError = (e: React.SyntheticEvent<HTMLImageElement>) => {
     if (!hasError) {

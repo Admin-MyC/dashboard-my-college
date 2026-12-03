@@ -321,6 +321,7 @@ export const TeachersModule: React.FC<TeachersModuleProps> = ({
       matchedUser?.password || 'a4Km9xP2';
 
     sendEmailNotification({
+      skipBellPanel: true,
       colegioId: activeCollege?.id || tch.colegioId,
       colegioNombre: activeCollege?.nombre || 'My College',
       destinatarios: [tch.correo],

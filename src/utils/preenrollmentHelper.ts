@@ -174,11 +174,12 @@ export function generateTutorUsername(
 export function isValidGeneratedUsername(usuarioLogin?: string): boolean {
   if (!usuarioLogin || typeof usuarioLogin !== 'string') return false;
   const clean = usuarioLogin.trim();
-  if (!clean) return false;
-  // Rechazar códigos antiguos tipo "CM7482" (todo mayúsculas) o matrículas con guiones
-  if (clean.includes('-')) return false;
+  if (!clean || clean.length < 3) return false;
+  if (clean.startsWith('enc:v1:') || clean.includes('@') || /\s/.test(clean)) return false;
+  // Rechazar códigos antiguos tipo "CM7482" (todo mayúsculas) o matrículas con guiones tipo "MC-2026-0001"
   if (/^[A-Z]{2,4}\d{4}$/.test(clean)) return false;
-  return /^[a-z0-9]+[0-9]{4}$/.test(clean);
+  if (/^[A-Z]{2,5}-\d{4}/i.test(clean)) return false;
+  return /^[a-zA-Z0-9._-]+$/.test(clean);
 }
 
 /**
@@ -193,6 +194,11 @@ export function ensureUserCredentials(
   let password = user.password?.trim() || '';
   let wasUpdated = false;
 
+  // Never overwrite undecrypted ciphertext (if encryption key wasn't loaded or failed)
+  if (usuarioLogin.startsWith('enc:v1:') || password.startsWith('enc:v1:')) {
+    return { usuarioLogin, password, wasUpdated: false };
+  }
+
   if (!isValidGeneratedUsername(usuarioLogin)) {
     if (seedUser?.usuarioLogin && isValidGeneratedUsername(seedUser.usuarioLogin)) {
       usuarioLogin = seedUser.usuarioLogin.trim();
@@ -203,14 +209,17 @@ export function ensureUserCredentials(
     wasUpdated = true;
   }
 
+  const forbiddenPasswords = new Set(['admin123', '123456', '12345678', 'password']);
+  const isBcrypt = /^\$2[abxy]\$\d{2}\$[./A-Za-z0-9]{53}$/.test(password);
   const hasValidPass =
-    Boolean(password) &&
-    password !== 'admin123' &&
-    !password.startsWith('Col#') &&
-    password.length >= 8;
+    isBcrypt ||
+    (Boolean(password) &&
+      !forbiddenPasswords.has(password.toLowerCase()) &&
+      !password.startsWith('Col#') &&
+      password.length >= 6);
 
   if (!hasValidPass) {
-    if (seedUser?.password && seedUser.password.length >= 8 && seedUser.password !== 'admin123') {
+    if (seedUser?.password && seedUser.password.length >= 6 && seedUser.password !== 'admin123') {
       password = seedUser.password.trim();
     } else {
       password = generateRandomPassword();

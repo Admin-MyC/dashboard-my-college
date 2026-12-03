@@ -139,10 +139,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
     currentUser.rol === 'soporte' ||
     isSuperuserSession;
 
+  const selectedCollegeObj = colleges.find((c) => c.id === selectedCollegeId) || activeCollege;
+  const isSupportModeBypassActive = Boolean(
+    selectedCollegeObj?.modoSoporteActivo && !selectedCollegeObj?.modoSoporteDesactivadoPermanentemente
+  );
   const isSupportAuthorizedForSelectedCollege =
     currentUser.rol !== 'soporte' ||
     (selectedCollegeId !== null &&
-      supportAccessRequests[selectedCollegeId]?.status === 'accepted');
+      (isSupportModeBypassActive ||
+        supportAccessRequests[selectedCollegeId]?.status === 'accepted'));
 
   // Ordered module IDs configured in Permisos for the active profile
   const activePermsMap = getRolePermissionsForCollege(
@@ -191,10 +196,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const goldColor = activeCollege && !isGlobalView ? activeCollege.colores.secundario : '#C59B27';
 
   const handleTabClick = (tabId: string) => {
+    const globalNavTabIds = [
+      'dashboard_general',
+      'colegios',
+      'usuarios_globales',
+      'perfiles',
+      'permisos',
+      'planes_modulos',
+      'comisiones_plataforma',
+      'bitacora_logs',
+    ];
     if (
-      currentUser.rol === 'soporte' &&
-      selectedCollegeId !== null &&
-      !isSupportAuthorizedForSelectedCollege
+      (currentUser.rol === 'soporte' || currentUser.rol === 'superusuario') &&
+      globalNavTabIds.includes(tabId)
     ) {
       setSelectedCollegeId(null);
     }
@@ -228,7 +242,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     },
     {
       id: 'permisos',
-      label: 'Permisos',
+      label: 'Módulos',
       icon: Shield,
       badge: 'Perfiles y Accesos',
     },
@@ -574,7 +588,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     },
     {
       id: 'permisos',
-      label: 'Permisos',
+      label: 'Módulos',
       icon: Lock,
     },
     {
@@ -763,21 +777,102 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           </div>
 
-          {/* Quick exit to global superuser/support panel */}
+          {/* Quick college switcher & exit to global for superusuario and soporte */}
           {isSuperUserActive && (
-            <button
-              onClick={() => {
-                if (currentUser.rol !== 'soporte') {
-                  resetRoleToSuperuser();
-                }
-                setSelectedCollegeId(null);
-                handleTabClick('dashboard_general');
-              }}
-              className="mt-3 w-full flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 transition-colors shadow-2xs cursor-pointer"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Volver al Dashboard General</span>
-            </button>
+            <div className="mt-3 space-y-2">
+              <div className="relative" ref={collegeDropdownRef}>
+                <button
+                  type="button"
+                  onClick={() => setIsCollegeDropdownOpen(!isCollegeDropdownOpen)}
+                  className="w-full flex items-center justify-between gap-1.5 py-1.5 px-2.5 rounded-lg text-xs font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-300 transition-colors shadow-2xs cursor-pointer"
+                  title="Cambiar a otro colegio o volver al panel global"
+                >
+                  <div className="flex items-center gap-1.5 truncate">
+                    <Building2 className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                    <span className="truncate">Cambiar Colegio</span>
+                  </div>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform ${
+                      isCollegeDropdownOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {isCollegeDropdownOpen && (
+                  <div className="absolute left-0 right-0 top-full mt-1 bg-white rounded-xl shadow-xl border border-slate-200 py-1 z-50 animate-in fade-in max-h-60 overflow-y-auto sidebar-scrollbar">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (currentUser.rol !== 'soporte') {
+                          resetRoleToSuperuser();
+                        }
+                        setSelectedCollegeId(null);
+                        handleTabClick('dashboard_general');
+                        setIsCollegeDropdownOpen(false);
+                      }}
+                      className="w-full px-3 py-2 text-left text-xs flex items-center gap-2 hover:bg-amber-50/70 text-slate-800 font-semibold cursor-pointer border-b border-slate-100"
+                    >
+                      <img src="/my-college-logo.svg" alt="" className="w-4 h-4 object-contain shrink-0" />
+                      <span className="truncate">Panel General Maestro (Global)</span>
+                    </button>
+                    <div className="px-3 py-1 text-[10px] font-bold text-slate-400 uppercase tracking-wider bg-slate-50">
+                      Planteles Escolares
+                    </div>
+                    {colleges.map((col) => {
+                      const isCurrent = selectedCollegeId === col.id;
+                      return (
+                        <button
+                          key={col.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedCollegeId(col.id);
+                            onSelectTab('colegio_resumen');
+                            setIsCollegeDropdownOpen(false);
+                            if (onCloseMobile) onCloseMobile();
+                          }}
+                          className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between hover:bg-slate-50 transition-colors cursor-pointer ${
+                            isCurrent
+                              ? 'bg-blue-50 font-bold text-blue-900 border-l-4 border-blue-600'
+                              : 'text-slate-700'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 truncate">
+                            {col.escudoUrl ? (
+                              <SafeImage
+                                src={col.escudoUrl}
+                                alt={col.nombre}
+                                fallbackType="shield"
+                                fallbackText={col.nombre}
+                                className="w-4 h-4 object-contain rounded border border-slate-200 bg-white p-0.5 shrink-0"
+                              />
+                            ) : (
+                              <Building2 className="w-4 h-4 text-slate-400 shrink-0" />
+                            )}
+                            <span className="truncate">{col.nombre}</span>
+                          </div>
+                          {isCurrent && <Check className="w-3.5 h-3.5 text-blue-600 shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (currentUser.rol !== 'soporte') {
+                    resetRoleToSuperuser();
+                  }
+                  setSelectedCollegeId(null);
+                  handleTabClick('dashboard_general');
+                }}
+                className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 transition-colors shadow-2xs cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Volver al Dashboard General</span>
+              </button>
+            </div>
           )}
         </div>
       ) : null}
@@ -1034,8 +1129,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           type="button"
                           onClick={() => {
                             setSelectedCollegeId(col.id);
-                            handleTabClick('colegio_resumen');
+                            onSelectTab('colegio_resumen');
                             setIsCollegeDropdownOpen(false);
+                            if (onCloseMobile) onCloseMobile();
                           }}
                           className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between hover:bg-slate-50 transition-colors cursor-pointer ${
                             isCurrent

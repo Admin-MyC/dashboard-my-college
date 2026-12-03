@@ -36,6 +36,8 @@ interface HeaderProps {
   onNavigateTab?: (tab: string) => void;
   onOpenDriveScreen?: () => void;
   onTriggerEnFila?: () => void;
+  securityAlertCount?: number;
+  sentinelEnabled?: boolean;
 }
 
 const ALL_ROLES: UserRole[] = [
@@ -78,6 +80,8 @@ export const Header: React.FC<HeaderProps> = ({
   onNavigateTab,
   onOpenDriveScreen,
   onTriggerEnFila,
+  securityAlertCount = 0,
+  sentinelEnabled = true,
 }) => {
   const {
     currentUser,
@@ -415,16 +419,41 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
           )}
 
-          {/* SECURITY AUDIT BUTTON (Bcrypt, Helmet, Rate Limiting) - ONLY FOR SUPERUSUARIO */}
-          {isSuperUserActive && onOpenSecurityModal && (
+          {/* SECURITY AUDIT & 24/7 SENTINEL ALARM BUTTON - SUPERUSUARIO & SOPORTE */}
+          {(currentUser.rol === 'superusuario' || currentUser.rol === 'soporte') && onOpenSecurityModal && (
             <button
               type="button"
               onClick={onOpenSecurityModal}
-              className="hidden sm:inline-flex p-2 rounded-xl text-slate-600 hover:text-emerald-700 hover:bg-emerald-50 border border-slate-200 transition-colors cursor-pointer shadow-2xs"
-              title="Auditoría de Seguridad: Bcrypt · Rate Limiting · Helmet"
-              aria-label="Auditoría de Seguridad"
+              className={`relative inline-flex p-2 rounded-xl border transition-colors cursor-pointer shadow-2xs ${
+                securityAlertCount > 0
+                  ? 'bg-rose-50 text-rose-700 border-rose-300 hover:bg-rose-100'
+                  : 'text-slate-600 hover:text-emerald-700 hover:bg-emerald-50 border-slate-200'
+              }`}
+              title={
+                securityAlertCount > 0
+                  ? `ALERTA DE SEGURIDAD: ${securityAlertCount} incidente(s) detectado(s) por el Vigilante`
+                  : sentinelEnabled
+                  ? 'Auditoría de Seguridad · Vigilante 24/7 Activo'
+                  : 'Auditoría de Seguridad · Vigilante Pausado'
+              }
+              aria-label="Auditoría de Seguridad y Vigilante"
             >
-              <Shield className="w-4 h-4 text-emerald-600" />
+              {securityAlertCount > 0 ? (
+                <ShieldAlert className="w-4 h-4 text-rose-600 animate-pulse" />
+              ) : (
+                <Shield
+                  className={`w-4 h-4 ${
+                    sentinelEnabled ? 'text-emerald-600' : 'text-slate-400'
+                  }`}
+                />
+              )}
+              {securityAlertCount > 0 ? (
+                <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 bg-rose-600 text-white rounded-full text-[10px] font-black flex items-center justify-center animate-bounce">
+                  {securityAlertCount}
+                </span>
+              ) : sentinelEnabled ? (
+                <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+              ) : null}
             </button>
           )}
 

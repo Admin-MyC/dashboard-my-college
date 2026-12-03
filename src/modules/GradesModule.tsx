@@ -604,7 +604,7 @@ export const GradesModule: React.FC<GradesModuleProps> = ({ onNavigateTab }) => 
   return (
     <div className="space-y-6">
       <div
-        className="rounded-2xl p-5 sm:p-6 text-white shadow-md flex flex-col lg:flex-row lg:items-center justify-between gap-4 transition-colors"
+        className="rounded-2xl p-5 sm:p-6 text-white shadow-md transition-colors"
         style={{
           background: `linear-gradient(135deg, ${primaryColor} 0%, ${primaryColor}dd 100%)`,
           borderBottom: `4px solid ${goldColor}`,
@@ -636,26 +636,32 @@ export const GradesModule: React.FC<GradesModuleProps> = ({ onNavigateTab }) => 
             {activeCollege.nombre} · Registro bimestral, boletas de notas, diseño visual y descarga de boletas oficiales en PDF
           </p>
         </div>
+      </div>
 
-        {/* Selector de Ciclo en Header */}
-        <div className="flex flex-wrap items-center gap-3 shrink-0">
-          <div className="flex items-center gap-2 bg-slate-900/60 backdrop-blur-xs px-3.5 py-2 rounded-xl border border-white/20 shadow-inner">
-            <Calendar className="w-4 h-4 text-amber-300 shrink-0" />
-            <span className="text-xs font-bold text-white/90">Ciclo Escolar:</span>
-            <select
-              value={selectedCycleId}
-              onChange={(e) => setSelectedCycleId(e.target.value)}
-              className="bg-transparent text-amber-300 text-xs font-bold focus:outline-none cursor-pointer"
-            >
-              {collegeCycles.map((c) => (
-                <option key={c.id} value={c.id} className="bg-slate-900 text-white font-medium">
-                  {c.nombre} {c.activo ? '⭐ (Activo)' : '(Histórico)'}
-                </option>
-              ))}
-            </select>
+      {/* Selector de Ciclo colocado debajo del encabezado */}
+      {collegeCycles.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 bg-white px-3.5 py-2 rounded-xl border border-slate-200 shadow-2xs">
+            <Calendar className="w-4 h-4 text-amber-500" />
+            <div className="text-left">
+              <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                Ciclo Escolar:
+              </label>
+              <select
+                value={selectedCycleId}
+                onChange={(e) => setSelectedCycleId(e.target.value)}
+                className="bg-transparent text-xs font-bold text-slate-800 focus:outline-none cursor-pointer pr-1"
+              >
+                {collegeCycles.map((c) => (
+                  <option key={c.id} value={c.id} className="text-slate-900 bg-white">
+                    {c.nombre} {c.activo ? '⭐ (Activo)' : '(Histórico)'}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
       {/* Historical Cycle Banner */}
       {selectedCycleObj && !selectedCycleObj.activo && (

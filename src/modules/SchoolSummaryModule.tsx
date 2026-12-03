@@ -321,44 +321,45 @@ export const SchoolSummaryModule: React.FC<Props> = ({ onNavigateTab }) => {
               </p>
             </div>
           </div>
-
-          {hasMultipleCampuses && (
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 self-start lg:self-center">
-              <div className="bg-white/15 backdrop-blur-xs border border-white/25 rounded-xl px-3.5 py-2 flex items-center gap-2">
-                <Building2 className="w-4 h-4 shrink-0" style={{ color: goldColor }} />
-                <div>
-                  <span className="text-[9px] uppercase tracking-wider font-bold text-slate-200 block">
-                    Campus Activo
-                  </span>
-                  <select
-                    value={selectedCampusId || ''}
-                    onChange={(e) => setSelectedCampusId(e.target.value || null)}
-                    className="bg-transparent text-white font-bold text-xs focus:outline-none cursor-pointer"
-                  >
-                    <option value="" className="text-slate-900">
-                      Todos los Campus ({collegeCampuses.length})
-                    </option>
-                    {collegeCampuses.map((cmp) => (
-                      <option key={cmp.id} value={cmp.id} className="text-slate-900">
-                        {cmp.nombre}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            </div>
-          )}
         </div>
       </div>
 
       {/* Quick Actions Bar */}
-      <div className="flex flex-wrap items-center justify-end gap-2.5">
-        <button
-          type="button"
-          onClick={() => onNavigateTab('docentes')}
-          className="flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs text-white shadow-sm transition-all cursor-pointer"
-          style={{ backgroundColor: primaryColor }}
-        >
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        {hasMultipleCampuses ? (
+          <div className="bg-white border border-slate-200 rounded-xl px-3 py-1.5 flex items-center gap-2 shadow-2xs">
+            <Building2 className="w-4 h-4 shrink-0" style={{ color: primaryColor }} />
+            <div className="text-left">
+              <span className="text-[9px] uppercase tracking-wider font-bold text-slate-400 block">
+                Campus Activo
+              </span>
+              <select
+                value={selectedCampusId || ''}
+                onChange={(e) => setSelectedCampusId(e.target.value || null)}
+                className="bg-transparent text-slate-800 font-bold text-xs focus:outline-none cursor-pointer pr-2"
+              >
+                <option value="">
+                  Todos los Campus ({collegeCampuses.length})
+                </option>
+                {collegeCampuses.map((cmp) => (
+                  <option key={cmp.id} value={cmp.id}>
+                    {cmp.nombre}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        ) : (
+          <div />
+        )}
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => onNavigateTab('docentes')}
+            className="flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs text-white shadow-sm transition-all cursor-pointer"
+            style={{ backgroundColor: primaryColor }}
+          >
           <Users className="w-4 h-4" style={{ color: goldColor }} />
           <span>Plantilla Docente</span>
         </button>
@@ -389,6 +390,7 @@ export const SchoolSummaryModule: React.FC<Props> = ({ onNavigateTab }) => {
           <QrCode className="w-4 h-4" />
           <span>Control de Asistencia</span>
         </button>
+        </div>
       </div>
 
       {/* 5 Main KPI Cards: Docentes, Grupos, Materias, Alumnos y Promedio General del Colegio */}

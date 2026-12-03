@@ -32,6 +32,7 @@ import {
   ensureUserCredentials,
 } from '../utils/preenrollmentHelper';
 import { SafeImage } from '../components/SafeImage';
+import { getUserAvatarFallback } from '../utils/imageUtils';
 
 interface Props {
   collegeIdFilter?: string | null;
@@ -163,10 +164,15 @@ export const UsersModule: React.FC<Props> = ({ collegeIdFilter = null }) => {
   }, [formName, formRandom4Digits]);
 
   const handleSendCredentialsByEmail = (targetUser: User, fromModal = false) => {
-    const resolvedUsername =
-      targetUser.usuarioLogin || ensureUserCredentials(targetUser).usuarioLogin;
-    const resolvedPassword =
-      targetUser.password || ensureUserCredentials(targetUser).password || 'a4Km9xP2';
+    const resolvedUsername = String(targetUser.usuarioLogin || '').trim();
+    const resolvedPassword = String(targetUser.password || '').trim();
+    if (!resolvedUsername || !resolvedPassword) {
+      setEmailedBanner(
+        `No fue posible enviar la contraseña de "${targetUser.nombre}" porque no está visible para tu perfil actual o aún no se confirma en la base de datos.`
+      );
+      setTimeout(() => setEmailedBanner(null), 5000);
+      return;
+    }
     const assignedCol = colleges.find((c) => c.id === targetUser.colegioId);
     const roleLabel =
       allRolesConfig[targetUser.rol]?.label ||
@@ -174,6 +180,7 @@ export const UsersModule: React.FC<Props> = ({ collegeIdFilter = null }) => {
       targetUser.rol;
 
     sendEmailNotification({
+      skipBellPanel: true,
       colegioId: targetUser.colegioId || 'global',
       colegioNombre: assignedCol?.nombre || 'Plataforma Global My College',
       destinatarios: [targetUser.correo],
@@ -424,7 +431,7 @@ export const UsersModule: React.FC<Props> = ({ collegeIdFilter = null }) => {
               formUsarGruposEspecificos
             )
           : `${allRolesConfig[effectiveRole]?.label || ROLES_CONFIG[effectiveRole]?.label || effectiveRole} Institucional`),
-      avatar: `https://images.unsplash.com/photo-${1534528741775 + Math.floor(Math.random() * 1000)}?auto=format&fit=crop&w=150&q=80`,
+      avatar: getUserAvatarFallback(formName.trim(), effectiveRole),
       telefono: formPhone.trim(),
       activo: canRoleBeInactivated(effectiveRole) ? formActivo : true,
       ultimoAcceso: 'Nunca',
@@ -617,7 +624,7 @@ export const UsersModule: React.FC<Props> = ({ collegeIdFilter = null }) => {
                     <td className="py-3 px-4">
                       <div className="flex items-center gap-3">
                         <SafeImage
-                          src={u.avatar}
+                          src={u.avatar && !u.avatar.includes('images.unsplash.com') ? u.avatar : ''}
                           alt={u.nombre}
                           fallbackType={u.rol === 'alumno' ? 'student' : 'user'}
                           fallbackText={u.nombre}

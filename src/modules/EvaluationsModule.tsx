@@ -1989,27 +1989,49 @@ export const EvaluationsModule: React.FC<EvaluationsModuleProps> = ({ onNavigate
             {activeCollege.nombre} · Configura el periodo (por mes completo o rango de fechas) y los conceptos de evaluación con tope del 100%, guárdalos y evalúa a tus alumnos en Mis Bitácoras.
           </p>
         </div>
+      </div>
 
-        {/* Ciclo Escolar Selector */}
-        <div className="flex flex-wrap items-center gap-3 shrink-0">
-          <div className="flex items-center gap-2 bg-slate-900/60 backdrop-blur-xs px-3.5 py-2 rounded-xl border border-white/20 shadow-inner">
-            <Calendar className="w-4 h-4 text-amber-300 shrink-0" />
-            <span className="text-xs font-bold text-white/90">Ciclo Escolar:</span>
-            <select
-              value={selectedCycleId}
-              onChange={(e) => {
-                setSelectedCycleId(e.target.value);
-                setDraftRows({});
-              }}
-              className="bg-transparent text-amber-300 text-xs font-bold focus:outline-none cursor-pointer"
-            >
-              {collegeCycles.map((c) => (
-                <option key={c.id} value={c.id} className="bg-slate-900 text-white font-medium">
-                  {c.nombre} {c.activo ? '⭐ (Activo)' : '(Histórico)'}
-                </option>
-              ))}
-            </select>
+      {/* Barra de Ciclo Escolar colocada debajo del encabezado */}
+      <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center shrink-0">
+            <Calendar className="w-5 h-5 text-amber-700" />
           </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-bold text-slate-800">Ciclo Escolar de Evaluación:</span>
+              {selectedCycleObj && (
+                <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                  selectedCycleObj.activo
+                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                    : 'bg-amber-50 text-amber-700 border border-amber-200'
+                }`}>
+                  {selectedCycleObj.activo ? '⭐ Activo Oficial' : 'Histórico'}
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Las bitácoras, conceptos y calificaciones guardadas corresponden al ciclo escolar seleccionado.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <select
+            value={selectedCycleId}
+            onChange={(e) => {
+              setSelectedCycleId(e.target.value);
+              setDraftRows({});
+            }}
+            className="px-4 py-2.5 rounded-xl border-2 text-xs font-extrabold text-slate-800 bg-slate-50 hover:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer shadow-2xs"
+            style={{ borderColor: primaryColor }}
+          >
+            {collegeCycles.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.nombre} {c.activo ? '⭐ (Activo)' : '(Histórico)'}
+              </option>
+            ))}
+          </select>
         </div>
       </div>
 
@@ -3116,51 +3138,51 @@ export const EvaluationsModule: React.FC<EvaluationsModuleProps> = ({ onNavigate
               )}
             </div>
 
-            {/* Botones de Grupos Asignados (al seleccionar uno cambia a la bitácora de ese grupo) */}
-            <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-                  <Users className="w-4 h-4" style={{ color: primaryColor }} />
-                  Grupos asignados ({assignedBitacoraGroups.length}):
+            {/* Selector Desplegable de Grupos Asignados */}
+            <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50/80 p-3.5 rounded-2xl border border-slate-200">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="text-xs font-extrabold text-slate-800 flex items-center gap-2">
+                  <div className="w-7 h-7 rounded-lg flex items-center justify-center bg-white shadow-2xs border border-slate-200">
+                    <Users className="w-4 h-4" style={{ color: primaryColor }} />
+                  </div>
+                  <span>Grupos asignados ({assignedBitacoraGroups.length}):</span>
                 </span>
                 {assignedBitacoraGroups.length > 0 ? (
-                  assignedBitacoraGroups.map((g) => {
-                    const gKey = `${g.nivel}-${g.groupLabel}`;
-                    const isSelectedGroup =
-                      activeGroupBlock &&
-                      `${activeGroupBlock.nivel}-${activeGroupBlock.groupLabel}` === gKey;
-                    return (
-                      <button
-                        key={gKey}
-                        type="button"
-                        onClick={() => setSelectedGroupKey(gKey)}
-                        className="px-3.5 py-1.5 rounded-xl text-xs font-extrabold border transition-all cursor-pointer flex items-center gap-1.5 shadow-2xs"
-                        style={
-                          isSelectedGroup
-                            ? {
-                                backgroundColor: primaryColor,
-                                borderColor: primaryColor,
-                                color: '#FFFFFF',
-                              }
-                            : {
-                                backgroundColor: `${primaryColor}10`,
-                                borderColor: `${primaryColor}30`,
-                                color: primaryColor,
-                              }
-                        }
-                      >
-                        <span>
-                          {g.groupLabel} ({g.nivel})
-                        </span>
-                      </button>
-                    );
-                  })
+                  <div className="relative inline-flex items-center">
+                    <select
+                      value={selectedGroupKey}
+                      onChange={(e) => setSelectedGroupKey(e.target.value)}
+                      className="px-4 py-2.5 rounded-xl border-2 text-xs font-extrabold focus:outline-none cursor-pointer bg-white shadow-2xs pr-8 min-w-[260px]"
+                      style={{
+                        borderColor: primaryColor,
+                        color: primaryColor,
+                      }}
+                    >
+                      {assignedBitacoraGroups.map((g) => {
+                        const gKey = `${g.nivel}-${g.groupLabel}`;
+                        return (
+                          <option key={gKey} value={gKey}>
+                            {g.groupLabel} ({g.nivel}) — {g.students.length} alumno(s)
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
                 ) : (
-                  <span className="text-xs font-semibold text-amber-700">
-                    Sin grupos asignados
+                  <span className="text-xs font-semibold text-amber-700 bg-amber-50 px-3 py-1.5 rounded-lg border border-amber-200">
+                    Sin grupos asignados actualmente
                   </span>
                 )}
               </div>
+
+              {activeGroupBlock && (
+                <div className="flex items-center gap-2 text-xs font-bold text-slate-700 bg-white px-3 py-2 rounded-xl border border-slate-200 shadow-2xs">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                  <span>Grupo activo: <strong>{activeGroupBlock.groupLabel}</strong> ({activeGroupBlock.nivel})</span>
+                  <span className="text-slate-300">|</span>
+                  <span className="text-slate-500">{activeGroupBlock.students.length} alumnos</span>
+                </div>
+              )}
             </div>
           </div>
 

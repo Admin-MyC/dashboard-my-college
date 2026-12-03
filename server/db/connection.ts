@@ -2,6 +2,8 @@ import mongoose from 'mongoose';
 
 // Disable Mongoose query buffering globally so disconnected/stalled states fail immediately instead of hanging for 10s
 mongoose.set('bufferCommands', false);
+// Enable global query filter sanitization to neutralize NoSQL operator injection in MongoDB filters
+mongoose.set('sanitizeFilter', true);
 
 let isConnected = false;
 let connectionError: string | null = null;

@@ -8,12 +8,13 @@ interface Props {
 }
 
 export const SuperuserCredentialsModal: React.FC<Props> = ({ isOpen, onClose }) => {
-  const { users, setCurrentUser, setSelectedCollegeId, dbStatus, refreshDbStatus } = useApp();
+  const { users, currentUser, isSuperuserSession, setCurrentUser, setSelectedCollegeId, dbStatus, refreshDbStatus } = useApp();
   const [copiedField, setCopiedField] = useState<string | null>(null);
 
   if (!isOpen) return null;
+  if (!isSuperuserSession && currentUser?.rol !== 'superusuario') return null;
 
-  const superuser = users.find((u) => u.rol === 'superusuario') || users[0];
+  const superuser = users.find((u) => u.rol === 'superusuario') || currentUser;
 
   const handleCopy = (text: string, field: string) => {
     navigator.clipboard.writeText(text);
@@ -22,6 +23,7 @@ export const SuperuserCredentialsModal: React.FC<Props> = ({ isOpen, onClose }) 
   };
 
   const handleLoginAsSuper = () => {
+    if (!isSuperuserSession && currentUser?.rol !== 'superusuario') return;
     setCurrentUser(superuser);
     setSelectedCollegeId(null);
     onClose();
@@ -67,9 +69,9 @@ export const SuperuserCredentialsModal: React.FC<Props> = ({ isOpen, onClose }) 
                 Usuario de Acceso (Superusuario)
               </label>
               <div className="flex items-center justify-between bg-white px-3 py-2 rounded-lg border border-slate-300 font-mono text-sm text-slate-800">
-                <span>{superuser.usuarioLogin || 'amorales4821'}</span>
+                <span>{superuser?.usuarioLogin || ''}</span>
                 <button
-                  onClick={() => handleCopy(superuser.usuarioLogin || 'amorales4821', 'usuario')}
+                  onClick={() => handleCopy(superuser?.usuarioLogin || '', 'usuario')}
                   className="text-slate-500 hover:text-amber-600 p-1 rounded transition-colors"
                   title="Copiar usuario"
                 >
@@ -81,7 +83,7 @@ export const SuperuserCredentialsModal: React.FC<Props> = ({ isOpen, onClose }) 
                 </button>
               </div>
               <span className="text-[10px] text-slate-500 mt-1 block">
-                Correo de notificaciones y recuperación: {superuser.correo}
+                Correo de notificaciones y recuperación: {superuser?.correo}
               </span>
             </div>
 
@@ -90,18 +92,7 @@ export const SuperuserCredentialsModal: React.FC<Props> = ({ isOpen, onClose }) 
                 Contraseña
               </label>
               <div className="flex items-center justify-between bg-white px-3 py-2 rounded-lg border border-slate-300 font-mono text-sm text-slate-800">
-                <span>{superuser.password || 'admin123'}</span>
-                <button
-                  onClick={() => handleCopy(superuser.password || 'admin123', 'pass')}
-                  className="text-slate-500 hover:text-amber-600 p-1 rounded transition-colors"
-                  title="Copiar contraseña"
-                >
-                  {copiedField === 'pass' ? (
-                    <Check className="w-4 h-4 text-emerald-600" />
-                  ) : (
-                    <Copy className="w-4 h-4" />
-                  )}
-                </button>
+                <span className="text-slate-500">•••••••• (Protegida en servidor)</span>
               </div>
             </div>
 

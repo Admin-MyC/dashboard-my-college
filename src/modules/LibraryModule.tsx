@@ -376,24 +376,6 @@ export const LibraryModule: React.FC = () => {
                 : `${activeCollege.nombre} · Control de catálogo, libros digitales en PDF y préstamos a alumnos`}
           </p>
         </div>
-
-        {/* Botón superior rápido de "Visualizar como Alumno" */}
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={handleToggleStudentPreviewMode}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs sm:text-sm transition-all cursor-pointer border ${
-              isStudentPreviewMode
-                ? 'bg-emerald-500 text-white border-emerald-300 shadow-md'
-                : 'bg-white/15 hover:bg-white/25 text-white border-white/25'
-            }`}
-          >
-            <GraduationCap className="w-4 h-4" />
-            <span>
-              {isStudentPreviewMode ? 'Salir de Vista de Alumno' : 'Visualizar como Alumno'}
-            </span>
-          </button>
-        </div>
       </div>
 
       {/* Action Buttons Bar (Below Header) */}

@@ -1,4 +1,25 @@
 import mongoose, { Schema } from 'mongoose';
+import { applyFieldEncryptionPlugin } from '../security/dataEncryption';
+import {
+  COLLEGE_ENCRYPTION_CONFIG,
+  USER_ENCRYPTION_CONFIG,
+  STUDENT_ENCRYPTION_CONFIG,
+  TEACHER_ENCRYPTION_CONFIG,
+  GRADE_RECORD_ENCRYPTION_CONFIG,
+  INCIDENT_ENCRYPTION_CONFIG,
+  PSYCHOLOGY_ENCRYPTION_CONFIG,
+  NOTICE_ENCRYPTION_CONFIG,
+  TEACHER_ACTIVITY_ENCRYPTION_CONFIG,
+  TASK_OR_EXAM_ENCRYPTION_CONFIG,
+  ATTENDANCE_ENCRYPTION_CONFIG,
+  PREENROLLMENT_REQUEST_ENCRYPTION_CONFIG,
+  MONTHLY_TUITION_ENCRYPTION_CONFIG,
+  STUDENT_DISCOUNT_ENCRYPTION_CONFIG,
+  STUDENT_EVALUATION_ENCRYPTION_CONFIG,
+  ACTIVITY_LOG_ENCRYPTION_CONFIG,
+  CAFETERIA_ORDER_ENCRYPTION_CONFIG,
+  ACTIVE_SESSION_ENCRYPTION_CONFIG,
+} from '../security/modelEncryptionConfigs';
 
 // 1. College Schema
 const CollegeSchema = new Schema(
@@ -18,6 +39,7 @@ const CollegeSchema = new Schema(
     estadoPago: { type: String, enum: ['al_corriente', 'proximo_a_vencer', 'vencido'], default: 'al_corriente' },
     plan: { type: String, default: 'Institucional Pro' },
     operacion: { type: String, enum: ['demo', 'plan'], default: 'plan' },
+    demoDuracionMeses: { type: Number, enum: [1, 2], default: 1 },
     fechaExpiracionDemo: { type: String, default: '' },
     modoSoporteActivo: { type: Boolean, default: false },
     modoSoporteDesactivadoPermanentemente: { type: Boolean, default: false },
@@ -104,7 +126,7 @@ const StudentSchema = new Schema(
     tutorId: { type: String, default: '', index: true },
     segundoTutorNombre: { type: String, default: '' },
     segundoTutorTelefono: { type: String, default: '' },
-    promedio: { type: Number, default: 0 },
+    promedio: { type: Schema.Types.Mixed, default: 0 },
     estatus: { type: String, enum: ['activo', 'baja', 'condicionado', 'pendiente', 'inscrito'], default: 'activo' },
     foto: { type: String, default: '' },
     fechaNacimiento: { type: String, default: '' },
@@ -172,10 +194,10 @@ const GradeRecordSchema = new Schema(
     estudianteId: { type: String, required: true, index: true },
     materiaId: { type: String, required: true, index: true },
     materiaNombre: { type: String, required: true },
-    periodo1: { type: Number, default: 0 },
-    periodo2: { type: Number, default: 0 },
-    periodo3: { type: Number, default: 0 },
-    promedioFinal: { type: Number, default: 0 },
+    periodo1: { type: Schema.Types.Mixed, default: 0 },
+    periodo2: { type: Schema.Types.Mixed, default: 0 },
+    periodo3: { type: Schema.Types.Mixed, default: 0 },
+    promedioFinal: { type: Schema.Types.Mixed, default: 0 },
     observaciones: { type: String, default: '' },
     periodosPorModalidad: { type: Schema.Types.Mixed, default: {} },
   },
@@ -523,7 +545,7 @@ const MonthlyTuitionSchema = new Schema(
     estudianteId: { type: String, required: true, index: true },
     mesClave: { type: String, required: true },
     mesEtiqueta: { type: String, default: '' },
-    montoColegiatura: { type: Number, default: 0 },
+    montoColegiatura: { type: Schema.Types.Mixed, default: 0 },
     pagado: { type: Boolean, default: false },
     fechaPago: { type: String, default: '' },
     metodoPago: { type: String, default: '' },
@@ -617,16 +639,16 @@ const StudentEvaluationSchema = new Schema(
     materiaId: { type: String, required: true, index: true },
     periodicidad: { type: String, default: 'trimestral' },
     periodoIndex: { type: Number, default: 1 },
-    calificacionExamen: { type: Number, default: 0 },
+    calificacionExamen: { type: Schema.Types.Mixed, default: 0 },
     tareasEntregadasAlumno: { type: Number, default: 0 },
     totalTareasDocente: { type: Number, default: 1 },
     checklistTareas: { type: Schema.Types.Mixed, default: {} },
     puntajesConceptos: { type: Schema.Types.Mixed, default: {} },
     calificacionesConceptos: { type: Schema.Types.Mixed, default: {} },
     calificacionManualActiva: { type: Boolean, default: false },
-    calificacionManual: { type: Number, default: 0 },
-    porcentajeFinalObtenido: { type: Number, default: 0 },
-    calificacionFinalPeriodo: { type: Number, default: 0 },
+    calificacionManual: { type: Schema.Types.Mixed, default: 0 },
+    porcentajeFinalObtenido: { type: Schema.Types.Mixed, default: 0 },
+    calificacionFinalPeriodo: { type: Schema.Types.Mixed, default: 0 },
     observaciones: { type: String, default: '' },
     actualizadoEn: { type: String, default: () => new Date().toISOString().split('T')[0] },
   },
@@ -704,6 +726,24 @@ const StudentDiscountSchema = new Schema(
 );
 
 StudentDiscountSchema.index({ colegioId: 1, estatus: 1, activo: 1 });
+
+// Apply AES-256-GCM field encryption & blind indexes to sensitive schemas
+applyFieldEncryptionPlugin(CollegeSchema, COLLEGE_ENCRYPTION_CONFIG);
+applyFieldEncryptionPlugin(UserSchema, USER_ENCRYPTION_CONFIG);
+applyFieldEncryptionPlugin(StudentSchema, STUDENT_ENCRYPTION_CONFIG);
+applyFieldEncryptionPlugin(TeacherSchema, TEACHER_ENCRYPTION_CONFIG);
+applyFieldEncryptionPlugin(GradeRecordSchema, GRADE_RECORD_ENCRYPTION_CONFIG);
+applyFieldEncryptionPlugin(IncidentSchema, INCIDENT_ENCRYPTION_CONFIG);
+applyFieldEncryptionPlugin(PsychologySchema, PSYCHOLOGY_ENCRYPTION_CONFIG);
+applyFieldEncryptionPlugin(NoticeSchema, NOTICE_ENCRYPTION_CONFIG);
+applyFieldEncryptionPlugin(TeacherActivitySchema, TEACHER_ACTIVITY_ENCRYPTION_CONFIG);
+applyFieldEncryptionPlugin(TaskOrExamSchema, TASK_OR_EXAM_ENCRYPTION_CONFIG);
+applyFieldEncryptionPlugin(AttendanceSchema, ATTENDANCE_ENCRYPTION_CONFIG);
+applyFieldEncryptionPlugin(PreenrollmentRequestSchema, PREENROLLMENT_REQUEST_ENCRYPTION_CONFIG);
+applyFieldEncryptionPlugin(MonthlyTuitionSchema, MONTHLY_TUITION_ENCRYPTION_CONFIG);
+applyFieldEncryptionPlugin(StudentDiscountSchema, STUDENT_DISCOUNT_ENCRYPTION_CONFIG);
+applyFieldEncryptionPlugin(StudentEvaluationSchema, STUDENT_EVALUATION_ENCRYPTION_CONFIG);
+applyFieldEncryptionPlugin(ActivityLogSchema, ACTIVITY_LOG_ENCRYPTION_CONFIG);
 
 export const CollegeModel = mongoose.models.College || mongoose.model('College', CollegeSchema);
 export const UserModel = mongoose.models.User || mongoose.model('User', UserSchema);
@@ -808,3 +848,129 @@ export const CafeteriaProductModel =
   mongoose.models.CafeteriaProduct || mongoose.model('CafeteriaProduct', CafeteriaProductSchema);
 export const CafeteriaOrderModel =
   mongoose.models.CafeteriaOrder || mongoose.model('CafeteriaOrder', CafeteriaOrderSchema);
+
+// 35. Active Session Schema (Persistent Single-Session Enforcement across server containers & devices)
+const ActiveSessionSchema = new Schema(
+  {
+    userId: { type: String, required: true, unique: true, index: true },
+    userEmail: { type: String, default: '', index: true },
+    usuarioLogin: { type: String, default: '', index: true },
+    userName: { type: String, default: '' },
+    sessionId: { type: String, required: true },
+    device: { type: String, default: 'Dispositivo desconocido' },
+    ip: { type: String, default: '' },
+    lastPing: { type: Number, required: true },
+    loggedInAt: { type: String, default: () => new Date().toISOString() },
+  },
+  { timestamps: true }
+);
+
+applyFieldEncryptionPlugin(CafeteriaOrderSchema, CAFETERIA_ORDER_ENCRYPTION_CONFIG);
+applyFieldEncryptionPlugin(ActiveSessionSchema, ACTIVE_SESSION_ENCRYPTION_CONFIG);
+
+export const ActiveSessionModel =
+  mongoose.models.ActiveSession || mongoose.model('ActiveSession', ActiveSessionSchema);
+
+// 36. Security Sentinel Alerts, Blocked IPs & Config Schemas
+const SecurityAlertSchema = new Schema(
+  {
+    id: { type: String, required: true, unique: true, index: true },
+    tipo: {
+      type: String,
+      enum: [
+        'fuerza_bruta',
+        'inyeccion_nosql',
+        'acceso_no_autorizado',
+        'robo_informacion',
+        'conflicto_sesion',
+        'eliminacion_masiva',
+        'escaneo_anomalias',
+        'simulacro',
+      ],
+      required: true,
+      index: true,
+    },
+    severidad: {
+      type: String,
+      enum: ['baja', 'media', 'alta', 'critica'],
+      required: true,
+      index: true,
+    },
+    estado: {
+      type: String,
+      enum: ['activa', 'resuelta', 'cancelada'],
+      default: 'activa',
+      index: true,
+    },
+    titulo: { type: String, required: true },
+    descripcion: { type: String, required: true },
+    ip: { type: String, default: '', index: true },
+    sitioOrigen: { type: String, default: '', index: true },
+    ubicacionAproximada: { type: String, default: '' },
+    usuarioObjetivo: { type: String, default: '' },
+    colegioId: { type: String, default: 'global' },
+    endpoint: { type: String, default: '' },
+    detalles: { type: Schema.Types.Mixed, default: {} },
+    conteoEventos: { type: Number, default: 1 },
+    emailEnviado: { type: Boolean, default: false },
+    emailDestinatarios: [{ type: String }],
+    emailModo: { type: String, default: '' },
+    accionAplicada: { type: String, default: '' },
+    notaResolucion: { type: String, default: '' },
+    resueltoPor: { type: String, default: '' },
+    resueltoEn: { type: String, default: '' },
+    detectadoEn: { type: String, default: () => new Date().toISOString(), index: true },
+    timestamp: { type: Number, default: () => Date.now(), index: true },
+  },
+  { timestamps: true }
+);
+
+const BlockedIpSchema = new Schema(
+  {
+    ip: { type: String, required: true, unique: true, index: true },
+    motivo: { type: String, default: '' },
+    alertId: { type: String, default: '' },
+    bloqueadoPor: { type: String, default: 'Vigilante Automático' },
+    bloqueadoEn: { type: String, default: () => new Date().toISOString() },
+    expiraEn: { type: Number, required: true, index: true },
+  },
+  { timestamps: true }
+);
+
+const SecuritySentinelConfigSchema = new Schema(
+  {
+    id: { type: String, required: true, unique: true, default: 'global-sentinel' },
+    enabled: { type: Boolean, default: true },
+    autoBlockOnCritical: { type: Boolean, default: false },
+    emailAlertsEnabled: { type: Boolean, default: true },
+    failedLoginThreshold: { type: Number, default: 10 },
+    unauthorizedBurstThreshold: { type: Number, default: 10 },
+    bulkDeleteThreshold: { type: Number, default: 8 },
+    customAlertEmails: [{ type: String }],
+    lastScanAt: { type: String, default: '' },
+    actualizadoPor: { type: String, default: '' },
+  },
+  { timestamps: true }
+);
+
+export const SecurityAlertModel =
+  mongoose.models.SecurityAlert || mongoose.model('SecurityAlert', SecurityAlertSchema);
+export const BlockedIpModel =
+  mongoose.models.BlockedIp || mongoose.model('BlockedIp', BlockedIpSchema);
+export const SecuritySentinelConfigModel =
+  mongoose.models.SecuritySentinelConfig ||
+  mongoose.model('SecuritySentinelConfig', SecuritySentinelConfigSchema);
+
+// 37. Internal System Config Schema (Stores persistent server signing key across restarts/serverless lambdas; never exposed to clients)
+const SystemConfigSchema = new Schema(
+  {
+    id: { type: String, required: true, unique: true, index: true },
+    value: { type: String, required: true },
+    actualizadoEn: { type: String, default: () => new Date().toISOString() },
+  },
+  { timestamps: true }
+);
+
+export const SystemConfigModel =
+  mongoose.models.SystemConfig || mongoose.model('SystemConfig', SystemConfigSchema);
+

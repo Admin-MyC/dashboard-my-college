@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { ROLES_CONFIG, UserRole, Student, TutorSecondParent, TutorFiscalData } from '../types';
 import { compressImageFile } from '../utils/imageCompressor';
+import { SafeImage } from './SafeImage';
 import {
   User,
   Mail,
@@ -396,9 +397,12 @@ export const UserProfileModule: React.FC = () => {
         }}
       >
         <div className="relative group shrink-0">
-          <img
-            src={currentUser.avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150'}
+          <SafeImage
+            src={currentUser.avatar}
             alt={currentUser.nombre}
+            fallbackType={currentUser.rol === 'alumno' ? 'student' : 'user'}
+            fallbackText={currentUser.nombre}
+            fallbackExtra={currentUser.rol}
             className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl object-cover border-2 border-white/40 shadow-md bg-white"
           />
           {!isAlumno && (
@@ -525,9 +529,12 @@ export const UserProfileModule: React.FC = () => {
             </div>
 
             <div className="flex items-center gap-4 p-4 bg-slate-50 rounded-2xl border border-slate-200">
-              <img
-                src={currentUser.avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150'}
+              <SafeImage
+                src={currentUser.avatar}
                 alt={currentUser.nombre}
+                fallbackType={currentUser.rol === 'alumno' ? 'student' : 'user'}
+                fallbackText={currentUser.nombre}
+                fallbackExtra={currentUser.rol}
                 className="w-16 h-16 rounded-2xl object-cover border-2 border-white shadow-xs bg-white shrink-0"
               />
               <div className="space-y-2 flex-1">
@@ -1191,9 +1198,12 @@ export const UserProfileModule: React.FC = () => {
             {/* Fotografía de Perfil Section */}
             <div className="p-3.5 sm:p-4 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col gap-3">
               <div className="flex items-center gap-3 min-w-0">
-                <img
-                  src={currentUser.avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150'}
+                <SafeImage
+                  src={currentUser.avatar}
                   alt={currentUser.nombre}
+                  fallbackType={currentUser.rol === 'alumno' ? 'student' : 'user'}
+                  fallbackText={currentUser.nombre}
+                  fallbackExtra={currentUser.rol}
                   className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl object-cover border border-slate-300 bg-white shrink-0"
                 />
                 <div className="min-w-0 flex-1">

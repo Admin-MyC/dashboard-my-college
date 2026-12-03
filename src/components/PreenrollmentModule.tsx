@@ -855,6 +855,7 @@ export const PreenrollmentModule: React.FC<Props> = ({ onNavigateTab }) => {
                             type="button"
                             onClick={() => {
                               sendEmailNotification({
+                                skipBellPanel: true,
                                 colegioId: item.colegioId,
                                 colegioNombre: targetCollege?.nombre || 'My College',
                                 destinatarios: [item.tutorCorreo],
@@ -1642,6 +1643,7 @@ export const PreenrollmentModule: React.FC<Props> = ({ onNavigateTab }) => {
                 type="button"
                 onClick={() => {
                   sendEmailNotification({
+                    skipBellPanel: true,
                     colegioId: acceptSuccessData.req.colegioId,
                     colegioNombre: targetCollege?.nombre || 'My College',
                     destinatarios: [acceptSuccessData.req.tutorCorreo],
