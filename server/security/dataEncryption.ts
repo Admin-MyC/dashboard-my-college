@@ -57,7 +57,7 @@ export function isDataEncryptionEnabled(): boolean {
   return resolveEncryptionKeyBuffer() !== null;
 }
 
-export function isEncryptedString(value: unknown): value is string {
+export function isEncryptedString(value: unknown): boolean {
   return typeof value === 'string' && value.startsWith(ENC_PREFIX);
 }
 

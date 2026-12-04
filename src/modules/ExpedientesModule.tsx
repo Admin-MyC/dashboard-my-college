@@ -525,11 +525,11 @@ export const ExpedientesModule: React.FC<ExpedientesModuleProps> = ({ onNavigate
         if (st && getStudentEffectiveLevel(st) !== filterNivel) return false;
       }
       if (searchTerm.trim()) {
-        const q = searchTerm.toLowerCase();
-        const stName = rec.estudianteNombre.toLowerCase();
-        const folio = (rec.numeroExpediente || '').toLowerCase();
-        const motivo = (rec.motivoConsulta || '').toLowerCase();
-        const mat = (rec.matricula || '').toLowerCase();
+        const q = String(searchTerm || '').toLowerCase();
+        const stName = String(rec.estudianteNombre || '').toLowerCase();
+        const folio = String(rec.numeroExpediente || '').toLowerCase();
+        const motivo = String(rec.motivoConsulta || '').toLowerCase();
+        const mat = String(rec.matricula || '').toLowerCase();
         if (
           !stName.includes(q) &&
           !folio.includes(q) &&

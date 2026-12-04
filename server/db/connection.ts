@@ -38,7 +38,8 @@ export function resetDBCircuitBreaker() {
 export async function withDBTimeout<T>(
   operation: Promise<T> | { exec?: () => Promise<T>; then: Promise<T>['then'] },
   timeoutMs = DEFAULT_QUERY_TIMEOUT_MS,
-  label = 'DB Query'
+  label = 'DB Query',
+  skipCircuitBreaker = false
 ): Promise<T> {
   if (!isDBConnected()) {
     throw new Error('MongoDB circuit open or disconnected');
@@ -60,16 +61,18 @@ export async function withDBTimeout<T>(
     return result;
   } catch (err: any) {
     if (timer) clearTimeout(timer);
-    const msg = String(err?.message || err || '');
-    if (
-      msg.includes('Timeout') ||
-      msg.includes('timed out') ||
-      msg.includes('ECONNRESET') ||
-      msg.includes('topology') ||
-      msg.includes('ServerSelectionError') ||
-      msg.includes('buffering timed out')
-    ) {
-      tripDBCircuitBreaker(msg);
+    if (!skipCircuitBreaker) {
+      const msg = String(err?.message || err || '');
+      if (
+        msg.includes('Timeout') ||
+        msg.includes('timed out') ||
+        msg.includes('ECONNRESET') ||
+        msg.includes('topology') ||
+        msg.includes('ServerSelectionError') ||
+        msg.includes('buffering timed out')
+      ) {
+        tripDBCircuitBreaker(msg);
+      }
     }
     throw err;
   }
@@ -85,10 +88,23 @@ export async function connectDB(): Promise<boolean> {
     return false;
   }
 
-  // If already connected, return immediately (optimized for Serverless warm invocations)
+  // If already connected, verify if circuit was open and return immediately (optimized for Serverless warm invocations)
   if (mongoose.connection.readyState === 1) {
-    isConnected = true;
-    return true;
+    if (Date.now() < circuitOpenUntil && mongoose.connection.db) {
+      try {
+        await Promise.race([
+          mongoose.connection.db.admin().ping(),
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('ping timeout')), 3000)),
+        ]);
+        resetDBCircuitBreaker();
+      } catch {
+        // Fall through to full reconnect if existing socket is unresponsive
+      }
+    }
+    if (Date.now() >= circuitOpenUntil) {
+      isConnected = true;
+      return true;
+    }
   }
 
   // Attach connection event listeners once
@@ -110,7 +126,7 @@ export async function connectDB(): Promise<boolean> {
     console.log(`[MongoDB] Conectando a MongoDB Atlas (Base de datos: ${targetDbName})...`);
     const conn = await mongoose.connect(uri, {
       dbName: targetDbName,
-      readPreference: 'secondaryPreferred',
+      readPreference: 'primaryPreferred',
       serverSelectionTimeoutMS: 8000,
       connectTimeoutMS: 8000,
       socketTimeoutMS: 20000,
@@ -124,6 +140,8 @@ export async function connectDB(): Promise<boolean> {
 
     // Verify connection can actually execute a fast ping (detects hanging shard sockets)
     if (conn.connection.db) {
+      isConnected = true;
+      resetDBCircuitBreaker();
       await withDBTimeout(
         conn.connection.db.admin().ping(),
         5000,
@@ -144,6 +162,26 @@ export async function connectDB(): Promise<boolean> {
     tripDBCircuitBreaker(error.message || 'Tiempo de espera agotado al conectar con MongoDB Atlas');
     return false;
   }
+}
+
+export async function verifyLiveDBConnection(): Promise<boolean> {
+  if (!process.env.MONGODB_URI) return false;
+  if (isDBConnected()) return true;
+  if (mongoose.connection.readyState === 1 && mongoose.connection.db) {
+    try {
+      await Promise.race([
+        mongoose.connection.db.admin().ping(),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('ping timeout')), 3000)),
+      ]);
+      isConnected = true;
+      resetDBCircuitBreaker();
+      return true;
+    } catch {
+      // fall through to full reconnect
+    }
+  }
+  resetDBCircuitBreaker();
+  return connectDB();
 }
 
 export function isDBConnected(): boolean {

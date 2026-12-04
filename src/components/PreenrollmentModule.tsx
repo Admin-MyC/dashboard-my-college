@@ -166,11 +166,11 @@ export const PreenrollmentModule: React.FC<Props> = ({ onNavigateTab }) => {
       return false;
     }
     if (searchTerm.trim()) {
-      const q = searchTerm.toLowerCase();
-      const matchName = req.alumnoNombreCompleto.toLowerCase().includes(q);
-      const matchCurp = req.curp.toLowerCase().includes(q);
-      const matchFolio = req.folio.toLowerCase().includes(q);
-      const matchTutor = req.tutorNombre.toLowerCase().includes(q);
+      const q = String(searchTerm || '').toLowerCase();
+      const matchName = String(req.alumnoNombreCompleto || '').toLowerCase().includes(q);
+      const matchCurp = String(req.curp || '').toLowerCase().includes(q);
+      const matchFolio = String(req.folio || '').toLowerCase().includes(q);
+      const matchTutor = String(req.tutorNombre || '').toLowerCase().includes(q);
       if (!matchName && !matchCurp && !matchFolio && !matchTutor) {
         return false;
       }

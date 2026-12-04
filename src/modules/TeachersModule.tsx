@@ -802,13 +802,15 @@ export const TeachersModule: React.FC<TeachersModuleProps> = ({
     (d) => d.colegioId === activeCollege.id && d.visibleDocentes
   );
 
-  const filteredTeachers = collegeTeachers.filter(
-    (t) =>
-      t.nombre.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      t.especialidad.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      t.correo.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (t.nivel || '').toLowerCase().includes(searchQuery.toLowerCase())
-  );
+  const filteredTeachers = collegeTeachers.filter((t) => {
+    const q = String(searchQuery || '').toLowerCase();
+    return (
+      String(t.nombre || '').toLowerCase().includes(q) ||
+      String(t.especialidad || '').toLowerCase().includes(q) ||
+      String(t.correo || '').toLowerCase().includes(q) ||
+      String(t.nivel || '').toLowerCase().includes(q)
+    );
+  });
 
   const handleCreateTeacher = (e: React.FormEvent) => {
     e.preventDefault();

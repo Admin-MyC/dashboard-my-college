@@ -1,4 +1,4 @@
-import { createDunorShieldSvg } from './shieldHelper';
+import { createDunorShieldSvg } from './shieldHelper.js';
 
 export type ImageFallbackType = 'student' | 'user' | 'product' | 'shield' | 'book' | 'generic';
 

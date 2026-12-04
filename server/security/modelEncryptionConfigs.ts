@@ -1,4 +1,4 @@
-import type { EncryptedModelConfig } from './dataEncryption';
+import type { EncryptedModelConfig } from './dataEncryption.js';
 
 export const COLLEGE_ENCRYPTION_CONFIG: EncryptedModelConfig = {
   stringFields: ['telefono', 'correo', 'direccion', 'director', 'claveBajaCodigo'],

@@ -346,12 +346,12 @@ export const PermissionsModule: React.FC = () => {
 
   const filteredDriveColleges = colleges.filter((col) => {
     if (!driveSearchQuery.trim()) return true;
-    const q = driveSearchQuery.toLowerCase();
+    const q = String(driveSearchQuery || '').toLowerCase();
     return (
-      col.nombre.toLowerCase().includes(q) ||
-      col.codigoCCT.toLowerCase().includes(q) ||
-      col.nivel.toLowerCase().includes(q) ||
-      col.director.toLowerCase().includes(q)
+      String(col.nombre || '').toLowerCase().includes(q) ||
+      String(col.codigoCCT || '').toLowerCase().includes(q) ||
+      String(col.nivel || '').toLowerCase().includes(q) ||
+      String(col.director || '').toLowerCase().includes(q)
     );
   });
 

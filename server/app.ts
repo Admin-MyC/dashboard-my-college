@@ -2,8 +2,8 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import dotenv from 'dotenv';
-import { apiRouter } from './routes/api';
-import { apiGeneralRateLimiter } from './security/authSecurity';
+import { apiRouter } from './routes/api.js';
+import { apiGeneralRateLimiter } from './security/authSecurity.js';
 
 dotenv.config();
 

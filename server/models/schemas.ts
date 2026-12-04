@@ -1,5 +1,5 @@
 import mongoose, { Schema } from 'mongoose';
-import { applyFieldEncryptionPlugin } from '../security/dataEncryption';
+import { applyFieldEncryptionPlugin } from '../security/dataEncryption.js';
 import {
   COLLEGE_ENCRYPTION_CONFIG,
   USER_ENCRYPTION_CONFIG,
@@ -19,7 +19,7 @@ import {
   ACTIVITY_LOG_ENCRYPTION_CONFIG,
   CAFETERIA_ORDER_ENCRYPTION_CONFIG,
   ACTIVE_SESSION_ENCRYPTION_CONFIG,
-} from '../security/modelEncryptionConfigs';
+} from '../security/modelEncryptionConfigs.js';
 
 // 1. College Schema
 const CollegeSchema = new Schema(

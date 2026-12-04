@@ -132,10 +132,10 @@ export const PsychologyModule: React.FC<PsychologyModuleProps> = ({ onNavigateTa
         if (st && getStudentEffectiveLevel(st) !== filterNivel) return false;
       }
       if (searchTerm.trim()) {
-        const q = searchTerm.toLowerCase();
-        const stName = rec.estudianteNombre.toLowerCase();
-        const mot = (rec.motivoConsulta || '').toLowerCase();
-        const res = (rec.resumenSesion || '').toLowerCase();
+        const q = String(searchTerm || '').toLowerCase();
+        const stName = String(rec.estudianteNombre || '').toLowerCase();
+        const mot = String(rec.motivoConsulta || '').toLowerCase();
+        const res = String(rec.resumenSesion || '').toLowerCase();
         if (!stName.includes(q) && !mot.includes(q) && !res.includes(q)) return false;
       }
       return true;

@@ -2,10 +2,10 @@ import express from 'express';
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { app } from './server/app';
-import { connectDB } from './server/db/connection';
-import { seedDatabaseIfEmpty } from './server/db/seed';
-import { ensurePersistentSessionSecret } from './server/security/sessionAuth';
+import { app } from './server/app.js';
+import { connectDB } from './server/db/connection.js';
+import { seedDatabaseIfEmpty } from './server/db/seed.js';
+import { ensurePersistentSessionSecret } from './server/security/sessionAuth.js';
 
 dotenv.config();
 
@@ -40,8 +40,8 @@ async function startServer() {
   connectDB()
     .then(async (connected) => {
       if (connected) {
-        await seedDatabaseIfEmpty();
         await ensurePersistentSessionSecret();
+        await seedDatabaseIfEmpty();
       }
     })
     .catch((err) => {

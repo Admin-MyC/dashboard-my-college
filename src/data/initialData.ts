@@ -26,15 +26,15 @@ import {
   StudentDiscount,
   CafeteriaProduct,
   CafeteriaOrder,
-} from '../types';
-import { createShieldSvg, createDunorShieldSvg } from '../utils/shieldHelper';
+} from '../types/index.js';
+import { createShieldSvg, createDunorShieldSvg } from '../utils/shieldHelper.js';
 import {
   getStudentAvatarFallback,
   getUserAvatarFallback,
   getCafeteriaProductFallback,
   getBookCoverFallback,
-} from '../utils/imageUtils';
-import { createDefaultCollegePreenrollmentConfig } from '../utils/preenrollmentHelper';
+} from '../utils/imageUtils.js';
+import { createDefaultCollegePreenrollmentConfig } from '../utils/preenrollmentHelper.js';
 
 export const INITIAL_COLLEGES: College[] = [
   {

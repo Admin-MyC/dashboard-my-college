@@ -412,13 +412,13 @@ export const BillingCorteModule: React.FC<BillingCorteModuleProps> = ({
     return studentRows.filter((row) => {
       // Búsqueda
       if (searchTerm.trim()) {
-        const q = searchTerm.toLowerCase();
+        const q = String(searchTerm || '').toLowerCase();
         const matchesStudent =
-          row.nombreCompleto.toLowerCase().includes(q) ||
-          row.matricula.toLowerCase().includes(q) ||
-          row.tutorNombre.toLowerCase().includes(q) ||
-          row.rfcTutor?.toLowerCase().includes(q) ||
-          row.cobros.some((c) => c.conceptoNombre.toLowerCase().includes(q));
+          String(row.nombreCompleto || '').toLowerCase().includes(q) ||
+          String(row.matricula || '').toLowerCase().includes(q) ||
+          String(row.tutorNombre || '').toLowerCase().includes(q) ||
+          String(row.rfcTutor || '').toLowerCase().includes(q) ||
+          (row.cobros || []).some((c) => String(c.conceptoNombre || '').toLowerCase().includes(q));
         if (!matchesStudent) return false;
       }
 
@@ -427,7 +427,7 @@ export const BillingCorteModule: React.FC<BillingCorteModuleProps> = ({
       if (filterEstado === 'con_adeudo' && !row.tienePendientes) return false;
 
       // Nivel
-      if (filterNivel !== 'todos' && row.nivel.toLowerCase() !== filterNivel.toLowerCase()) {
+      if (filterNivel !== 'todos' && String(row.nivel || '').toLowerCase() !== String(filterNivel || '').toLowerCase()) {
         return false;
       }
 

@@ -4,7 +4,13 @@ import fs from 'fs';
 import path from 'path';
 import mongoose from 'mongoose';
 import nodemailer from 'nodemailer';
-import { connectDB, getDBStatus, isDBConnected, withDBTimeout } from '../db/connection';
+import {
+  connectDB,
+  getDBStatus,
+  isDBConnected,
+  verifyLiveDBConnection,
+  withDBTimeout,
+} from '../db/connection.js';
 import {
   CollegeModel,
   UserModel,
@@ -35,7 +41,7 @@ import {
   CafeteriaProductModel,
   CafeteriaOrderModel,
   ActiveSessionModel,
-} from '../models/schemas';
+} from '../models/schemas.js';
 import {
   INITIAL_COLLEGES,
   INITIAL_USERS,
@@ -63,29 +69,36 @@ import {
   INITIAL_ACTIVITY_LOGS,
   INITIAL_CAFETERIA_PRODUCTS,
   INITIAL_CAFETERIA_ORDERS,
-} from '../../src/data/initialData';
-import type { CafeteriaOrder, CafeteriaOrderStatus } from '../../src/types';
-import { isValidGeneratedUsername, ensureUserCredentials } from '../../src/utils/preenrollmentHelper';
-import { ensureStudentCredentials } from '../../src/utils/studentCredentialsHelper';
-import { seedDatabaseIfEmpty } from '../db/seed';
+} from '../../src/data/initialData.js';
+import type { CafeteriaOrder, CafeteriaOrderStatus } from '../../src/types/index.js';
+import {
+  isValidGeneratedUsername,
+  ensureUserCredentials,
+  generateTutorUsername,
+} from '../../src/utils/preenrollmentHelper.js';
+import {
+  ensureStudentCredentials,
+  generateOfficialStudentUsername,
+} from '../../src/utils/studentCredentialsHelper.js';
+import { seedDatabaseIfEmpty } from '../db/seed.js';
 import {
   loginRateLimiter,
   hashPassword,
   verifyPassword,
   isBcryptHash,
-} from '../security/authSecurity';
-import { autoOptimizeUploadedImagesMiddleware } from '../utils/imageOptimizer';
+} from '../security/authSecurity.js';
+import { autoOptimizeUploadedImagesMiddleware } from '../utils/imageOptimizer.js';
 import {
   isDataEncryptionEnabled,
   isEncryptedString,
   decryptDeepText,
   computeBlindIndex,
   encryptBulkWriteOps,
-} from '../security/dataEncryption';
+} from '../security/dataEncryption.js';
 import {
   USER_ENCRYPTION_CONFIG,
   STUDENT_ENCRYPTION_CONFIG,
-} from '../security/modelEncryptionConfigs';
+} from '../security/modelEncryptionConfigs.js';
 import {
   attachAuthContext,
   requireAuth,
@@ -103,7 +116,7 @@ import {
   COLLEGE_ADMIN_ROLES,
   STAFF_ROLES,
   type AuthenticatedRequest,
-} from '../security/sessionAuth';
+} from '../security/sessionAuth.js';
 import {
   registerSentinelDependencies,
   sentinelIpBlockMiddleware,
@@ -120,7 +133,7 @@ import {
   remediateSecurityAlert,
   unblockSentinelIp,
   revokeActiveSessionDirectly,
-} from '../security/sentinel';
+} from '../security/sentinel.js';
 
 export const apiRouter = Router();
 
@@ -204,7 +217,7 @@ async function ensureDbConnectedForWrite(
     return true;
   }
   try {
-    const ok = await connectDB();
+    const ok = await verifyLiveDBConnection();
     if (ok && isDBConnected()) return true;
   } catch {
     // ignore and respond 503 below
@@ -221,23 +234,30 @@ async function ensureDbConnectedForWrite(
 apiRouter.get('/status', async (req: AuthenticatedRequest, res: Response) => {
   const dbStatus = getDBStatus();
   let stats: { collegesCount: number; usersCount?: number; studentsCount?: number } = {
-    collegesCount: INITIAL_COLLEGES.length,
+    collegesCount: isDBConnected()
+      ? (lastKnownMongoColleges?.length ?? INITIAL_COLLEGES.length)
+      : INITIAL_COLLEGES.length,
   };
 
-  if (isDBConnected() && req.auth) {
+  if (isDBConnected()) {
     try {
-      const [c, u, s] = await withDBTimeout(
-        Promise.all([
-          CollegeModel.countDocuments(),
-          UserModel.countDocuments(),
-          StudentModel.countDocuments(),
-        ]),
-        2000,
-        '/api/status countDocuments'
-      );
-      stats = { collegesCount: c, usersCount: u, studentsCount: s };
+      if (req.auth) {
+        const [c, u, s] = await withDBTimeout(
+          Promise.all([
+            CollegeModel.countDocuments(),
+            UserModel.countDocuments(),
+            StudentModel.countDocuments(),
+          ]),
+          2000,
+          '/api/status countDocuments'
+        );
+        stats = { collegesCount: c, usersCount: u, studentsCount: s };
+      } else {
+        const c = await withDBTimeout(CollegeModel.countDocuments(), 2000, '/api/status colleges');
+        stats = { collegesCount: c };
+      }
     } catch {
-      // ignore and return in-memory counts
+      // ignore and return cached/in-memory counts
     }
   }
 
@@ -1081,7 +1101,15 @@ apiRouter.post(
   requireRoles('superusuario', 'soporte', 'administrador', 'control_escolar', 'directivo', 'coordinador'),
   async (req: AuthenticatedRequest, res: Response) => {
     const auth = req.auth!;
-    const userData = { ...req.body };
+    const userData: Record<string, any> = { ...req.body };
+    delete userData._id;
+    delete userData.__v;
+    delete userData.createdAt;
+    delete userData.updatedAt;
+    delete userData.usuarioLoginHash;
+    delete userData.correoHash;
+    delete userData.nombreHash;
+
     const targetRol = safeString(userData?.rol || 'alumno').toLowerCase();
 
     if ((targetRol === 'superusuario' || targetRol === 'soporte') && auth.rol !== 'superusuario') {
@@ -1112,6 +1140,8 @@ apiRouter.post(
     if (typeof userData.password === 'string') {
       userData.password = userData.password.trim();
     }
+    userData.activo = userData.activo !== false;
+
     if (!userData.id) {
       userData.id = `usr-${Date.now()}-${crypto.randomInt(100, 999)}`;
     }
@@ -1130,6 +1160,24 @@ apiRouter.post(
 
     if (isDBConnected()) {
       try {
+        // Ensure usuarioLogin does not collide with another user record's login
+        const loginHash = computeBlindIndex(userData.usuarioLogin);
+        const existingConflict = await withDBTimeout(
+          UserModel.findOne({
+            id: { $ne: safeString(userData.id) },
+            ...(loginHash
+              ? { usuarioLoginHash: loginHash }
+              : { usuarioLogin: userData.usuarioLogin }),
+          })
+            .select('id')
+            .lean(),
+          4000,
+          'POST /api/users conflict check'
+        );
+        if (existingConflict) {
+          userData.usuarioLogin = `${userData.usuarioLogin}${crypto.randomInt(10, 99)}`;
+        }
+
         const created = await withDBTimeout(
           UserModel.findOneAndUpdate(
             { id: safeString(userData.id) },
@@ -1139,14 +1187,27 @@ apiRouter.post(
           8000,
           'POST /api/users'
         );
+        if (!created) {
+          throw new Error('No se recibió confirmación de escritura desde MongoDB.');
+        }
+
+        const normalizedCreated = normalizeDecryptedUserDoc(created);
         if (userData?.id) {
           deletedUserIdsInMemory.delete(String(userData.id));
           inMemoryUsersOverrides[userData.id] = {
             ...(inMemoryUsersOverrides[userData.id] || {}),
-            ...userData,
+            ...normalizedCreated,
           };
+          if (Array.isArray(lastKnownMongoUsers)) {
+            const idx = lastKnownMongoUsers.findIndex((u: any) => u.id === normalizedCreated.id);
+            if (idx >= 0) {
+              lastKnownMongoUsers[idx] = normalizedCreated;
+            } else {
+              lastKnownMongoUsers.unshift(normalizedCreated);
+            }
+          }
         }
-        return res.status(201).json(sanitizeUserForViewer(created || userData, auth));
+        return res.status(201).json(sanitizeUserForViewer(normalizedCreated, auth));
       } catch (e: any) {
         return res.status(500).json({
           success: false,
@@ -1169,6 +1230,14 @@ apiRouter.put('/users/:id', requireAuth, async (req: AuthenticatedRequest, res: 
   const auth = req.auth!;
   const id = safeString(req.params.id);
   const updates: Record<string, any> = { ...req.body };
+  delete updates._id;
+  delete updates.__v;
+  delete updates.createdAt;
+  delete updates.updatedAt;
+  delete updates.usuarioLoginHash;
+  delete updates.correoHash;
+  delete updates.nombreHash;
+
   const isSelfEdit = auth.sub === id;
   const isCallerAdmin = COLLEGE_ADMIN_ROLES.has(auth.rol);
 
@@ -1248,16 +1317,29 @@ apiRouter.put('/users/:id', requireAuth, async (req: AuthenticatedRequest, res: 
       if (effectiveRole === 'superusuario' || effectiveRole === 'tutor') {
         updates.activo = true;
       }
-      const updated = await withDBTimeout(
+      let updated = await withDBTimeout(
         UserModel.findOneAndUpdate({ id }, { $set: updates }, { new: true }).lean(),
         8000,
         'PUT /api/users update'
       );
+      if (!updated && existing) {
+        const seedFull: Record<string, any> = { ...existing, ...updates, id };
+        delete seedFull._id;
+        delete seedFull.__v;
+        delete seedFull.createdAt;
+        delete seedFull.updatedAt;
+        updated = await withDBTimeout(
+          UserModel.findOneAndUpdate({ id }, { $set: seedFull }, { new: true, upsert: true }).lean(),
+          8000,
+          'PUT /api/users upsert fallback'
+        );
+      }
+
+      const normalizedUpdated = updated ? normalizeDecryptedUserDoc(updated) : { id, ...updates };
 
       inMemoryUsersOverrides[id] = {
         ...(inMemoryUsersOverrides[id] || {}),
-        id,
-        ...updates,
+        ...normalizedUpdated,
       };
 
       // Si el usuario es docente y cambió su estatus activo/inactivo, sincronizar únicamente su ficha en TeacherModel
@@ -1299,7 +1381,14 @@ apiRouter.put('/users/:id', requireAuth, async (req: AuthenticatedRequest, res: 
         }
       }
 
-      return res.json(sanitizeUserForViewer(updated || updates, auth));
+      if (Array.isArray(lastKnownMongoUsers)) {
+        const idx = lastKnownMongoUsers.findIndex((u: any) => u.id === id);
+        if (idx >= 0) {
+          lastKnownMongoUsers[idx] = { ...lastKnownMongoUsers[idx], ...normalizedUpdated };
+        }
+      }
+
+      return res.json(sanitizeUserForViewer(normalizedUpdated, auth));
     } catch (e: any) {
       return res.status(500).json({
         success: false,
@@ -1649,7 +1738,14 @@ apiRouter.post(
   requireAuth,
   requireRoles(...Array.from(COLLEGE_ADMIN_ROLES)),
   async (req: AuthenticatedRequest, res: Response) => {
-    const rawData = req.body;
+    const rawData: Record<string, any> = { ...req.body };
+    delete rawData._id;
+    delete rawData.__v;
+    delete rawData.createdAt;
+    delete rawData.updatedAt;
+    delete rawData.usuarioLoginHash;
+    delete rawData.matriculaHash;
+    delete rawData.curpHash;
     if (!assertCollegeAccess(req, res, safeString(rawData?.colegioId || req.auth!.colegioId))) return;
     if (!(await ensureDbConnectedForWrite(res, 'registrar el alumno'))) return;
 
@@ -1728,7 +1824,14 @@ apiRouter.put(
     const id = safeString(req.params.id);
     if (!(await assertRecordCollegeScope(req, res, StudentModel, id))) return;
     if (!(await ensureDbConnectedForWrite(res, 'actualizar el alumno'))) return;
-    const updates = { ...req.body };
+    const updates: Record<string, any> = { ...req.body };
+    delete updates._id;
+    delete updates.__v;
+    delete updates.createdAt;
+    delete updates.updatedAt;
+    delete updates.usuarioLoginHash;
+    delete updates.matriculaHash;
+    delete updates.curpHash;
     if (isDBConnected()) {
       try {
         const existing = await StudentModel.findOne({ id }).lean();
@@ -2054,7 +2157,7 @@ async function deleteActiveSession(queryKey: string) {
 }
 
 // Cleanup expired sessions every 15s in memory and MongoDB
-setInterval(async () => {
+const sessionCleanupTimer = setInterval(async () => {
   const now = Date.now();
   for (const [key, sess] of activeSessionsMap.entries()) {
     if (now - sess.lastPing > SESSION_TTL_MS) {
@@ -2067,6 +2170,9 @@ setInterval(async () => {
     } catch {}
   }
 }, 15000);
+if (typeof sessionCleanupTimer.unref === 'function') {
+  sessionCleanupTimer.unref();
+}
 
 // Check if user has an active session
 apiRouter.post('/sessions/check', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
@@ -2751,6 +2857,10 @@ apiRouter.post('/public/tutor-register', loginRateLimiter, async (req: Request, 
         success: false,
         error: 'Completa nombre, correo, contraseña (mínimo 6 caracteres) y al menos un alumno vinculado por CURP.',
       });
+    }
+
+    if (!isDBConnected() && process.env.MONGODB_URI) {
+      await verifyLiveDBConnection();
     }
 
     const linkedStudentIds: string[] = [];
@@ -4534,6 +4644,61 @@ function studentDocToAuthUser(studentDoc: any): any {
   };
 }
 
+function isCorruptedLegacyUsername(value: unknown): boolean {
+  const str = String(value || '').trim();
+  return /^[a-z]encv1[a-z0-9]{18,}$/i.test(str);
+}
+
+function normalizeTextForMatch(value: unknown): string {
+  return decryptDeepText(value)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase();
+}
+
+function extractOriginalLogMatch(
+  detalle: string,
+  targetLoginLower: string
+): { nombre?: string; correo?: string; matricula?: string } | null {
+  if (!detalle) return null;
+
+  // Format 1 (Alta de Usuario): Dio de alta al usuario "<nombre>" (Usuario: <user>, Correo: <mail>)
+  const userMatch = detalle.match(
+    /usuario\s+"([^"]+)"\s+\(Usuario:\s*([^,\s)]+)(?:,\s*Correo:\s*([^)]+))?\)/i
+  );
+  if (userMatch && userMatch[2].trim().toLowerCase() === targetLoginLower) {
+    return {
+      nombre: userMatch[1].trim().toLowerCase(),
+      correo: userMatch[3] ? userMatch[3].trim().toLowerCase() : undefined,
+    };
+  }
+
+  // Format 2 (Alta de Colegio): generó el usuario "<user>" para el administrador <nombre> y envió sus credenciales al correo <mail>
+  const collegeAdminMatch = detalle.match(
+    /gener[oó]\s+el\s+usuario\s+"([^"]+)"\s+para\s+el\s+administrador\s+(.+?)\s+y\s+envi[oó]\s+sus\s+credenciales\s+al\s+correo\s+([^\s.,;]+)/i
+  );
+  if (collegeAdminMatch && collegeAdminMatch[1].trim().toLowerCase() === targetLoginLower) {
+    return {
+      nombre: collegeAdminMatch[2].trim().toLowerCase(),
+      correo: collegeAdminMatch[3].trim().toLowerCase(),
+    };
+  }
+
+  // Format 3 (Alta de Alumno): Dio de alta al alumno "<nombre>" (Matrícula: <mat>, Usuario: <user>, ...)
+  const studentMatch = detalle.match(
+    /alumno\s+"([^"]+)"\s+\(Matr[ií]cula:\s*([^,\s)]+),\s*Usuario:\s*([^,\s)]+)/i
+  );
+  if (studentMatch && studentMatch[3].trim().toLowerCase() === targetLoginLower) {
+    return {
+      nombre: studentMatch[1].trim().toLowerCase(),
+      matricula: studentMatch[2].trim().toLowerCase(),
+    };
+  }
+
+  return null;
+}
+
 const handleDatabaseLogin = async (req: Request, res: Response) => {
   try {
     const { usuarioLogin, password, overrideSession, device, sessionId } = req.body;
@@ -4551,9 +4716,9 @@ const handleDatabaseLogin = async (req: Request, res: Response) => {
     const rawPassword = String(password);
     const cleanPassword = rawPassword.trim();
 
-    if (!isDBConnected()) {
+    if (!isDBConnected() && process.env.MONGODB_URI) {
       try {
-        await connectDB();
+        await verifyLiveDBConnection();
       } catch (err: any) {
         console.warn('[auth/login] Aviso en intento de conexión a MongoDB:', err?.message || err);
       }
@@ -4562,6 +4727,7 @@ const handleDatabaseLogin = async (req: Request, res: Response) => {
     let userCandidates: any[] = [];
     let isStudentLogin = false;
     let anyUndecryptedRecords = false;
+    let dbQueryFailed = false;
 
     if (isDBConnected()) {
       try {
@@ -4582,45 +4748,46 @@ const handleDatabaseLogin = async (req: Request, res: Response) => {
           'auth/login UserModel.find'
         );
 
+        let scannedAllUsers: any[] | null = null;
         if (Array.isArray(foundUsers) && foundUsers.length > 0) {
           userCandidates = foundUsers.map(normalizeDecryptedUserDoc);
         } else {
-          // Fallback scan over decrypted UserModel docs in case blind index was missing/stale
+          // Read-only fallback scan over decrypted UserModel docs (excludes avatar blobs; zero DB writes)
           const allUsers = await withDBTimeout(
-            UserModel.find({}).lean(),
+            UserModel.find({}).select('-avatar').lean(),
             8000,
             'auth/login UserModel.find fallback'
           );
-          const matchedFromScan = (Array.isArray(allUsers) ? allUsers : [])
-            .map(normalizeDecryptedUserDoc)
-            .filter((u: any) => {
-              if (isEncryptedString(u.usuarioLogin) || isEncryptedString(u.password)) {
-                anyUndecryptedRecords = true;
-              }
-              const uLogin = String(u.usuarioLogin || '').trim().toLowerCase();
-              const uMail = String(u.correo || '').trim().toLowerCase();
-              const uId = String(u.id || '').trim().toLowerCase();
-              return uLogin === cleanLower || uMail === cleanLower || uId === cleanLower;
-            });
+          scannedAllUsers = (Array.isArray(allUsers) ? allUsers : []).map(normalizeDecryptedUserDoc);
+          const matchedFromScan = scannedAllUsers.filter((u: any) => {
+            if (isEncryptedString(u.usuarioLogin) || isEncryptedString(u.password)) {
+              anyUndecryptedRecords = true;
+            }
+            const uLogin = String(u.usuarioLogin || '').trim().toLowerCase();
+            const uMail = String(u.correo || '').trim().toLowerCase();
+            const uId = String(u.id || '').trim().toLowerCase();
+            return uLogin === cleanLower || uMail === cleanLower || uId === cleanLower;
+          });
 
           if (matchedFromScan.length > 0) {
-            userCandidates = matchedFromScan;
-            // Self-heal blind indexes asynchronously so subsequent logins match indexed query directly
-            for (const u of matchedFromScan) {
-              const healFields: Record<string, any> = {};
-              if (u.usuarioLogin && !isEncryptedString(u.usuarioLogin)) {
-                healFields.usuarioLogin = u.usuarioLogin;
-              }
-              if (u.correo && !isEncryptedString(u.correo)) {
-                healFields.correo = u.correo;
-              }
-              if (Object.keys(healFields).length > 0) {
-                UserModel.updateOne({ id: u.id }, { $set: healFields }).exec().catch(() => {});
-              }
+            const matchedIds = matchedFromScan.map((u: any) => u.id).filter(Boolean);
+            try {
+              const fullMatched = await withDBTimeout(
+                UserModel.find({ id: { $in: matchedIds } }).lean(),
+                4000,
+                'auth/login UserModel.find fullMatched'
+              );
+              userCandidates =
+                Array.isArray(fullMatched) && fullMatched.length > 0
+                  ? fullMatched.map(normalizeDecryptedUserDoc)
+                  : matchedFromScan;
+            } catch {
+              userCandidates = matchedFromScan;
             }
           }
         }
 
+        let scannedAllStudents: any[] | null = null;
         if (userCandidates.length === 0) {
           const studentQuery = {
             $or: [
@@ -4645,11 +4812,12 @@ const handleDatabaseLogin = async (req: Request, res: Response) => {
 
           if (!Array.isArray(foundStudents) || foundStudents.length === 0) {
             const allStudents = await withDBTimeout(
-              StudentModel.find({}).lean(),
+              StudentModel.find({}).select('-foto').lean(),
               8000,
               'auth/login StudentModel.find fallback'
             );
-            foundStudents = (Array.isArray(allStudents) ? allStudents : []).filter((s: any) => {
+            scannedAllStudents = Array.isArray(allStudents) ? allStudents : [];
+            foundStudents = scannedAllStudents.filter((s: any) => {
               const sLogin = decryptDeepText(s.usuarioLogin).trim().toLowerCase();
               const sMat = decryptDeepText(s.matricula).trim().toLowerCase();
               const sCurp = decryptDeepText(s.curp).trim().toLowerCase();
@@ -4661,21 +4829,6 @@ const handleDatabaseLogin = async (req: Request, res: Response) => {
               }
               return sLogin === cleanLower || sMat === cleanLower || sCurp === cleanLower;
             });
-
-            if (foundStudents.length > 0) {
-              for (const s of foundStudents) {
-                const healFields: Record<string, any> = {};
-                const sLogin = decryptDeepText(s.usuarioLogin);
-                const sMat = decryptDeepText(s.matricula);
-                const sCurp = decryptDeepText(s.curp);
-                if (sLogin && !isEncryptedString(sLogin)) healFields.usuarioLogin = sLogin;
-                if (sMat && !isEncryptedString(sMat)) healFields.matricula = sMat;
-                if (sCurp && !isEncryptedString(sCurp)) healFields.curp = sCurp;
-                if (Object.keys(healFields).length > 0) {
-                  StudentModel.updateOne({ id: s.id }, { $set: healFields }).exec().catch(() => {});
-                }
-              }
-            }
           }
 
           if (Array.isArray(foundStudents) && foundStudents.length > 0) {
@@ -4692,12 +4845,155 @@ const handleDatabaseLogin = async (req: Request, res: Response) => {
             userCandidates = activeStudents.map(studentDocToAuthUser);
           }
         }
+
+        // Read-only recovery lookup for accounts whose DB usuarioLogin was affected by legacy encryption migration
+        if (userCandidates.length === 0) {
+          const allUsersDec = scannedAllUsers || [];
+          const hasCorruptedUsers = allUsersDec.some((u: any) => isCorruptedLegacyUsername(u.usuarioLogin));
+          const allStudentsDec = scannedAllStudents || [];
+          const hasCorruptedStudents = allStudentsDec.some((s: any) =>
+            isCorruptedLegacyUsername(decryptDeepText(s.usuarioLogin))
+          );
+
+          if (hasCorruptedUsers || hasCorruptedStudents) {
+            const creationLogs = await withDBTimeout(
+              ActivityLogModel.find({
+                accion: mongoose.trusted({
+                  $in: ['Alta de Usuario', 'Alta de Alumno', 'Alta de Colegio y Envío de Credenciales'],
+                }),
+              })
+                .select('accion detalle')
+                .lean(),
+              5000,
+              'auth/login ActivityLog legacy lookup'
+            ).catch(() => []);
+
+            const logHints = (Array.isArray(creationLogs) ? creationLogs : [])
+              .map((l: any) => extractOriginalLogMatch(decryptDeepText(l.detalle), cleanLower))
+              .filter(Boolean) as Array<{ nombre?: string; correo?: string; matricula?: string }>;
+
+            if (hasCorruptedUsers) {
+              let legacyMatchedUsers: any[] = [];
+
+              if (logHints.length > 0) {
+                legacyMatchedUsers = allUsersDec.filter((u: any) => {
+                  if (!isCorruptedLegacyUsername(u.usuarioLogin)) return false;
+                  const uNom = normalizeTextForMatch(u.nombre);
+                  const uMail = String(u.correo || '').trim().toLowerCase();
+                  return logHints.some((h) => {
+                    const hNom = h.nombre ? normalizeTextForMatch(h.nombre) : '';
+                    const hMail = h.correo || '';
+                    if (hNom && uNom === hNom) return true;
+                    if (!hNom && hMail && uMail === hMail) return true;
+                    return Boolean(hNom && hMail && uMail === hMail && uNom.includes(hNom));
+                  });
+                });
+                // Fallback within logHints by correo if display name changed later
+                if (legacyMatchedUsers.length === 0) {
+                  legacyMatchedUsers = allUsersDec.filter((u: any) => {
+                    if (!isCorruptedLegacyUsername(u.usuarioLogin)) return false;
+                    const uMail = String(u.correo || '').trim().toLowerCase();
+                    return logHints.some((h) => h.correo && uMail === h.correo);
+                  });
+                }
+              }
+
+              // Fallback for corrupted users created before Usuario logging (e.g. Colegio admin / Docente)
+              if (legacyMatchedUsers.length === 0) {
+                legacyMatchedUsers = allUsersDec.filter((u: any) => {
+                  if (!isCorruptedLegacyUsername(u.usuarioLogin)) return false;
+                  const expectedPrefix = generateTutorUsername(String(u.nombre || ''), '0000').slice(0, -4);
+                  const matchesGeneratedPattern =
+                    expectedPrefix.length >= 2 &&
+                    cleanLower.startsWith(expectedPrefix) &&
+                    /^\d{4}$/.test(cleanLower.slice(expectedPrefix.length));
+                  const mailLocal = String(u.correo || '').split('@')[0].trim().toLowerCase();
+                  return matchesGeneratedPattern || (mailLocal.length >= 3 && mailLocal === cleanLower);
+                });
+              }
+
+              if (legacyMatchedUsers.length > 0) {
+                const matchedIds = legacyMatchedUsers.map((u: any) => u.id).filter(Boolean);
+                try {
+                  const fullMatched = await withDBTimeout(
+                    UserModel.find({ id: { $in: matchedIds } }).lean(),
+                    4000,
+                    'auth/login UserModel legacy fullMatched'
+                  );
+                  const sourceList =
+                    Array.isArray(fullMatched) && fullMatched.length > 0
+                      ? fullMatched.map(normalizeDecryptedUserDoc)
+                      : legacyMatchedUsers;
+                  userCandidates = sourceList.map((u: any) => ({
+                    ...u,
+                    usuarioLogin: cleanUsername,
+                  }));
+                } catch {
+                  userCandidates = legacyMatchedUsers.map((u: any) => ({
+                    ...u,
+                    usuarioLogin: cleanUsername,
+                  }));
+                }
+              }
+            }
+
+            if (userCandidates.length === 0 && hasCorruptedStudents) {
+              let legacyMatchedStudents: any[] = [];
+              if (logHints.length > 0) {
+                legacyMatchedStudents = allStudentsDec.filter((s: any) => {
+                  if (!isCorruptedLegacyUsername(decryptDeepText(s.usuarioLogin))) return false;
+                  const sMat = decryptDeepText(s.matricula).trim().toLowerCase();
+                  const sFull = normalizeTextForMatch(
+                    `${decryptDeepText(s.nombre)} ${decryptDeepText(s.apellidos || '')}`
+                  );
+                  return logHints.some(
+                    (h) =>
+                      (h.matricula && sMat === h.matricula) ||
+                      (h.nombre && sFull === normalizeTextForMatch(h.nombre))
+                  );
+                });
+              }
+              if (legacyMatchedStudents.length === 0) {
+                legacyMatchedStudents = allStudentsDec.filter((s: any) => {
+                  if (!isCorruptedLegacyUsername(decryptDeepText(s.usuarioLogin))) return false;
+                  const stPrefix = generateOfficialStudentUsername(
+                    decryptDeepText(s.nombre),
+                    decryptDeepText(s.apellidos || ''),
+                    '0000'
+                  ).slice(0, -4);
+                  return (
+                    stPrefix.length >= 2 &&
+                    cleanLower.startsWith(stPrefix) &&
+                    /^\d{4}$/.test(cleanLower.slice(stPrefix.length))
+                  );
+                });
+              }
+              if (legacyMatchedStudents.length > 0) {
+                isStudentLogin = true;
+                const activeStudents = legacyMatchedStudents.filter((s: any) => s.estatus !== 'baja');
+                if (activeStudents.length === 0) {
+                  return res.status(403).json({
+                    success: false,
+                    code: 'STUDENT_INACTIVE',
+                    error:
+                      'El alumno se encuentra en estatus de BAJA en Control Escolar de la base de datos. El acceso a la plataforma está deshabilitado.',
+                  });
+                }
+                userCandidates = activeStudents.map((s: any) => ({
+                  ...studentDocToAuthUser(s),
+                  usuarioLogin: cleanUsername,
+                }));
+              }
+            }
+          }
+        }
       } catch (dbErr: any) {
+        dbQueryFailed = true;
         console.warn('[auth/login] Error al consultar MongoDB:', dbErr?.message || dbErr);
       }
     }
 
-    // Fallback to in-memory seed/cache when MongoDB is unavailable
+    // Fallback to in-memory seed/cache when MongoDB is unavailable (never overrides confirmed DB absence)
     if (userCandidates.length === 0 && !isDBConnected()) {
       const allUsers = mergeInMemoryUsers(lastKnownMongoUsers || INITIAL_USERS);
       userCandidates = allUsers.filter((u: any) => {
@@ -4744,6 +5040,14 @@ const handleDatabaseLogin = async (req: Request, res: Response) => {
           code: 'CREDENTIAL_DECRYPTION_ERROR',
           error:
             'No fue posible descifrar las credenciales almacenadas con la clave DATA_ENCRYPTION_KEY actual. Verifica que sea idéntica en todos los servidores.',
+        });
+      }
+      if (dbQueryFailed || (!isDBConnected() && Boolean(process.env.MONGODB_URI))) {
+        return res.status(503).json({
+          success: false,
+          code: 'DB_UNAVAILABLE',
+          error:
+            'La base de datos está reconectándose tras la actualización del servidor. Intenta iniciar sesión nuevamente en unos segundos.',
         });
       }
       void recordFailedLoginEvent({
@@ -5042,14 +5346,6 @@ apiRouter.post('/auth/recover-password', loginRateLimiter, async (req: Request, 
           .find((u: any) => String(u.correo || '').trim().toLowerCase() === emailInput);
         if (found) {
           matchedUser = found;
-          const healFields: Record<string, any> = {};
-          if (found.correo && !isEncryptedString(found.correo)) healFields.correo = found.correo;
-          if (found.usuarioLogin && !isEncryptedString(found.usuarioLogin)) {
-            healFields.usuarioLogin = found.usuarioLogin;
-          }
-          if (Object.keys(healFields).length > 0) {
-            UserModel.updateOne({ id: found.id }, { $set: healFields }).exec().catch(() => {});
-          }
         }
       } else {
         matchedUser = normalizeDecryptedUserDoc(matchedUser);

@@ -264,10 +264,11 @@ export const PlansBillingModule: React.FC = () => {
     return colleges.filter(c => {
       const op = c.operacion || 'plan';
       const matchesOp = filterOperacion === 'todos' || op === filterOperacion;
+      const q = String(searchTerm || '').toLowerCase();
       const matchesSearch =
-        c.nombre.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        (c.codigo || c.codigoCCT || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
-        (c.Responsable || c.director || '').toLowerCase().includes(searchTerm.toLowerCase());
+        String(c.nombre || '').toLowerCase().includes(q) ||
+        String(c.codigo || c.codigoCCT || '').toLowerCase().includes(q) ||
+        String(c.Responsable || c.director || '').toLowerCase().includes(q);
       return matchesOp && matchesSearch;
     });
   }, [colleges, filterOperacion, searchTerm]);

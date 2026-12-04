@@ -900,11 +900,11 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = () => {
   // Filtered by search
   const displayedStudents = currentClassStudents.filter((s) => {
     if (!studentSearch.trim()) return true;
-    const q = studentSearch.toLowerCase();
+    const q = String(studentSearch || '').toLowerCase();
     return (
-      s.nombre.toLowerCase().includes(q) ||
-      s.apellidos.toLowerCase().includes(q) ||
-      s.matricula.toLowerCase().includes(q)
+      String(s.nombre || '').toLowerCase().includes(q) ||
+      String(s.apellidos || '').toLowerCase().includes(q) ||
+      String(s.matricula || '').toLowerCase().includes(q)
     );
   });
 

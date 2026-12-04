@@ -1,13 +1,13 @@
 import crypto from 'crypto';
 import { Request, Response, NextFunction } from 'express';
-import { isDBConnected, withDBTimeout } from '../db/connection';
-import { SystemConfigModel } from '../models/schemas';
+import { isDBConnected, withDBTimeout } from '../db/connection.js';
+import { SystemConfigModel } from '../models/schemas.js';
 import {
   isDataEncryptionEnabled,
   isEncryptedString,
   encryptText,
   decryptDeepText,
-} from './dataEncryption';
+} from './dataEncryption.js';
 
 export interface AuthTokenPayload {
   sub: string;

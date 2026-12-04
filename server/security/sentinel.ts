@@ -7,10 +7,10 @@ import {
   SecuritySentinelConfigModel,
   UserModel,
   ActiveSessionModel,
-} from '../models/schemas';
-import { isDBConnected, withDBTimeout } from '../db/connection';
-import { safeString, revokeSessionId, type AuthenticatedRequest } from './sessionAuth';
-import { decryptDeepText, isDataEncryptionEnabled } from './dataEncryption';
+} from '../models/schemas.js';
+import { isDBConnected, withDBTimeout } from '../db/connection.js';
+import { safeString, revokeSessionId, type AuthenticatedRequest } from './sessionAuth.js';
+import { decryptDeepText, isDataEncryptionEnabled } from './dataEncryption.js';
 
 export type SentinelAlertType =
   | 'fuerza_bruta'

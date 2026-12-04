@@ -107,7 +107,7 @@ import {
   getStudentAvatarFallback,
   getUserAvatarFallback,
 } from '../utils/imageUtils';
-import { apiClient, DatabaseStatus } from '../services/apiClient';
+import { apiClient, DatabaseStatus, emitPersistenceWarning } from '../services/apiClient';
 
 interface AppContextType {
   currentUser: User;
@@ -2531,35 +2531,53 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       [collegeId]: emptyPreenrollmentConfig,
     }));
 
-    apiClient.createCollege(newCollege);
-    apiClient.createUser(newAdminUser);
     apiClient.updatePreenrollmentConfig(collegeId, emptyPreenrollmentConfig);
 
-    // Send official email notification with credentials strictly via SMTP without adding to Bell Panel
-    sendEmailNotification({
-      skipBellPanel: true,
-      colegioId: collegeId,
-      colegioNombre: newCollege.nombre,
-      destinatarios: [adminUserData.correo],
-      rolesDestino: ['administrador'],
-      usuariosDestino: [adminUserId, adminUserData.correo, adminGeneratedUsername],
-      asunto: `[My College] Alta de Institución y Credenciales de Acceso (${newCollege.nombre})`,
-      cuerpo:
-        `Estimado(a) ${newAdminUser.nombre}:\n\n` +
-        `Le damos la más cordial bienvenida. Se ha registrado exitosamente la institución "${newCollege.nombre}"${newCollege.codigoCCT ? ` (${newCollege.codigoCCT})` : ''} en la plataforma oficial My College.\n\n` +
-        `=== CREDENCIALES OFICIALES DE ACCESO (ADMINISTRADOR) ===\n` +
-        `• Portal de Acceso: https://dashboard.mycollege.com.mx\n` +
-        `• Institución: ${newCollege.nombre}\n` +
-        `• Perfil Asignado: Administrador Institucional\n` +
-        `• Usuario Generado: ${adminGeneratedUsername}\n` +
-        `• Correo Registrado: ${newAdminUser.correo}\n` +
-        `• Contraseña Temporal (8 caracteres): ${adminPassword}\n\n` +
-        `=== INSTRUCCIONES DE INGRESO ===\n` +
-        `1. Ingrese al enlace oficial: https://dashboard.mycollege.com.mx\n` +
-        `2. Capture únicamente su Usuario (${adminGeneratedUsername}) junto con su contraseña (el correo electrónico es exclusivo para recibir notificaciones y recuperación de contraseña).\n\n` +
-        `Recordatorio importante de seguridad: Una vez que ingrese a la plataforma, vaya al apartado de "Mi Perfil" y cambie su contraseña por una personalizada.`,
-      categoria: 'seguridad',
-      prioridad: 'alta',
+    void Promise.all([
+      apiClient.createCollege(newCollege),
+      apiClient.createUser(newAdminUser),
+    ]).then(([collegeOk, adminUserOk]) => {
+      if (!collegeOk) {
+        setColleges((prev) => prev.filter((c) => c.id !== collegeId));
+        setUsers((prev) => prev.filter((u) => u.id !== adminUserId));
+        emitPersistenceWarning(
+          `El colegio "${newCollege.nombre}" no se pudo guardar en MongoDB Atlas. Verifica tu sesión e intenta nuevamente.`
+        );
+        return;
+      }
+      if (!adminUserOk) {
+        setUsers((prev) => prev.filter((u) => u.id !== adminUserId));
+        emitPersistenceWarning(
+          `El colegio se creó, pero el administrador "${adminGeneratedUsername}" no se guardó en MongoDB Atlas.`
+        );
+        return;
+      }
+      // Send official email notification with credentials strictly after MongoDB confirms persistence
+      sendEmailNotification({
+        skipBellPanel: true,
+        colegioId: collegeId,
+        colegioNombre: newCollege.nombre,
+        destinatarios: [adminUserData.correo],
+        rolesDestino: ['administrador'],
+        usuariosDestino: [adminUserId, adminUserData.correo, adminGeneratedUsername],
+        asunto: `[My College] Alta de Institución y Credenciales de Acceso (${newCollege.nombre})`,
+        cuerpo:
+          `Estimado(a) ${newAdminUser.nombre}:\n\n` +
+          `Le damos la más cordial bienvenida. Se ha registrado exitosamente la institución "${newCollege.nombre}"${newCollege.codigoCCT ? ` (${newCollege.codigoCCT})` : ''} en la plataforma oficial My College.\n\n` +
+          `=== CREDENCIALES OFICIALES DE ACCESO (ADMINISTRADOR) ===\n` +
+          `• Portal de Acceso: https://dashboard.mycollege.com.mx\n` +
+          `• Institución: ${newCollege.nombre}\n` +
+          `• Perfil Asignado: Administrador Institucional\n` +
+          `• Usuario Generado: ${adminGeneratedUsername}\n` +
+          `• Correo Registrado: ${newAdminUser.correo}\n` +
+          `• Contraseña Temporal (8 caracteres): ${adminPassword}\n\n` +
+          `=== INSTRUCCIONES DE INGRESO ===\n` +
+          `1. Ingrese al enlace oficial: https://dashboard.mycollege.com.mx\n` +
+          `2. Capture únicamente su Usuario (${adminGeneratedUsername}) junto con su contraseña (el correo electrónico es exclusivo para recibir notificaciones y recuperación de contraseña).\n\n` +
+          `Recordatorio importante de seguridad: Una vez que ingrese a la plataforma, vaya al apartado de "Mi Perfil" y cambie su contraseña por una personalizada.`,
+        categoria: 'seguridad',
+        prioridad: 'alta',
+      });
     });
 
     addActivityLog({
@@ -3193,7 +3211,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       userData.usuarioLogin?.trim() || generateTutorUsername(userData.nombre);
     const rawPass = userData.password?.trim() || '';
     const generatedPassword =
-      rawPass && rawPass !== 'admin123' && rawPass.length === 8
+      rawPass && rawPass !== 'admin123' && rawPass.length >= 6
         ? rawPass
         : generateRandomPassword();
 
@@ -3229,39 +3247,52 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           : getUserAvatarFallback(userData.nombre, resolvedRole),
     };
     setUsers((prev) => [newUser, ...prev]);
-    apiClient.createUser(newUser);
 
     const assignedCol = newUser.colegioId
       ? colleges.find((c) => c.id === newUser.colegioId)
       : null;
 
-    if (newUser.correo && !options?.skipWelcomeEmail) {
-      sendEmailNotification({
-        skipBellPanel: true,
-        colegioId: newUser.colegioId || 'global',
-        colegioNombre: assignedCol?.nombre || 'My College Plataforma Global',
-        destinatarios: [newUser.correo],
-        rolesDestino: [newUser.rol],
-        usuariosDestino: [newUser.id, newUser.correo, generatedUsername],
-        asunto: `[My College] Alta de Usuario y Credenciales Oficiales de Acceso (${newUser.nombre})`,
-        cuerpo:
-          `Estimado(a) ${newUser.nombre}:\n\n` +
-          `Le damos la bienvenida a ${assignedCol?.nombre || 'My College'}. Su cuenta ha sido dada de alta exitosamente con el perfil de ${ROLES_CONFIG[newUser.rol]?.label || newUser.rol}.\n\n` +
-          `=== CREDENCIALES OFICIALES DE ACCESO ===\n` +
-          `• Enlace de Acceso: https://dashboard.mycollege.com.mx\n` +
-          `• Institución: ${assignedCol?.nombre || 'Plataforma Global My College'}\n` +
-          `• Perfil / Rol: ${ROLES_CONFIG[newUser.rol]?.label || newUser.rol}\n` +
-          `• Usuario: ${generatedUsername}\n` +
-          `• Correo Electrónico: ${newUser.correo}\n` +
-          `• Contraseña Aleatoria (8 caracteres): ${generatedPassword}\n\n` +
-          `=== PASOS PARA INICIAR SESIÓN ===\n` +
-          `1. Ingrese al portal oficial: https://dashboard.mycollege.com.mx\n` +
-          `2. Escriba únicamente su Usuario (${generatedUsername}) y su contraseña (el correo electrónico solo sirve para recibir notificaciones y restablecimiento de contraseña).\n\n` +
-          `Recordatorio importante de seguridad: Una vez que ingrese a la plataforma, diríjase a su "Perfil" (Mi Perfil) y cambie su contraseña por una de su elección.`,
-        categoria: 'seguridad',
-        prioridad: 'alta',
-      });
-    }
+    void apiClient.createUser(newUser).then((ok) => {
+      if (!ok) {
+        setUsers((prev) => {
+          const rolledBack = prev.filter((u) => u.id !== newUser.id);
+          saveState('users', rolledBack);
+          return rolledBack;
+        });
+        emitPersistenceWarning(
+          `El usuario "${generatedUsername}" no se pudo guardar en MongoDB Atlas. Recarga o inicia sesión nuevamente y vuelve a crearlo.`
+        );
+        return;
+      }
+
+      if (newUser.correo && !options?.skipWelcomeEmail) {
+        sendEmailNotification({
+          skipBellPanel: true,
+          colegioId: newUser.colegioId || 'global',
+          colegioNombre: assignedCol?.nombre || 'My College Plataforma Global',
+          destinatarios: [newUser.correo],
+          rolesDestino: [newUser.rol],
+          usuariosDestino: [newUser.id, newUser.correo, generatedUsername],
+          asunto: `[My College] Alta de Usuario y Credenciales Oficiales de Acceso (${newUser.nombre})`,
+          cuerpo:
+            `Estimado(a) ${newUser.nombre}:\n\n` +
+            `Le damos la bienvenida a ${assignedCol?.nombre || 'My College'}. Su cuenta ha sido dada de alta exitosamente con el perfil de ${ROLES_CONFIG[newUser.rol]?.label || newUser.rol}.\n\n` +
+            `=== CREDENCIALES OFICIALES DE ACCESO ===\n` +
+            `• Enlace de Acceso: https://dashboard.mycollege.com.mx\n` +
+            `• Institución: ${assignedCol?.nombre || 'Plataforma Global My College'}\n` +
+            `• Perfil / Rol: ${ROLES_CONFIG[newUser.rol]?.label || newUser.rol}\n` +
+            `• Usuario: ${generatedUsername}\n` +
+            `• Correo Electrónico: ${newUser.correo}\n` +
+            `• Contraseña Aleatoria (8 caracteres): ${generatedPassword}\n\n` +
+            `=== PASOS PARA INICIAR SESIÓN ===\n` +
+            `1. Ingrese al portal oficial: https://dashboard.mycollege.com.mx\n` +
+            `2. Escriba únicamente su Usuario (${generatedUsername}) y su contraseña (el correo electrónico solo sirve para recibir notificaciones y restablecimiento de contraseña).\n\n` +
+            `Recordatorio importante de seguridad: Una vez que ingrese a la plataforma, diríjase a su "Perfil" (Mi Perfil) y cambie su contraseña por una de su elección.`,
+          categoria: 'seguridad',
+          prioridad: 'alta',
+        });
+      }
+    });
 
     addActivityLog({
       modulo: 'Usuarios',
@@ -3478,7 +3509,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       password,
     };
     setStudents((prev) => [newStudent, ...prev]);
-    apiClient.createStudent(newStudent);
+    void apiClient.createStudent(newStudent).then((ok) => {
+      if (!ok) {
+        setStudents((prev) => {
+          const rolledBack = prev.filter((s) => s.id !== newStudent.id);
+          saveState('students', rolledBack);
+          return rolledBack;
+        });
+        emitPersistenceWarning(
+          `El alumno "${newStudent.nombre} ${newStudent.apellidos}" no se pudo guardar en MongoDB Atlas. Intenta nuevamente.`
+        );
+      }
+    });
     // update count in state and DB
     setColleges((prev) =>
       prev.map((c) => {
@@ -3790,34 +3832,46 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ultimoAcceso: 'Sin accesos previos',
       };
       setUsers((prev) => [newTeacherUser, ...prev]);
-      apiClient.createUser(newTeacherUser);
+      void apiClient.createUser(newTeacherUser).then((ok) => {
+        if (!ok) {
+          setUsers((prev) => {
+            const rolledBack = prev.filter((u) => u.id !== newTeacherUser.id);
+            saveState('users', rolledBack);
+            return rolledBack;
+          });
+          emitPersistenceWarning(
+            `El acceso docente "${teacherUsername}" no se pudo guardar en MongoDB Atlas. Recarga e intenta nuevamente.`
+          );
+          return;
+        }
 
-      if (newTeacherUser.correo) {
-        sendEmailNotification({
-          skipBellPanel: true,
-          colegioId: newTeacher.colegioId,
-          colegioNombre: assignedCol?.nombre || 'My College',
-          destinatarios: [newTeacherUser.correo],
-          rolesDestino: ['docente'],
-          usuariosDestino: [newTeacherUser.id, newTeacherUser.correo, teacherUsername],
-          asunto: `[My College] Alta de Usuario Docente y Credenciales de Acceso (${newTeacherUser.nombre})`,
-          cuerpo:
-            `Estimado(a) ${newTeacherUser.nombre}:\n\n` +
-            `Se ha registrado exitosamente su cuenta docente en ${assignedCol?.nombre || 'My College'}.\n\n` +
-            `=== CREDENCIALES OFICIALES DE ACCESO DOCENTE ===\n` +
-            `• Enlace de Acceso: https://dashboard.mycollege.com.mx\n` +
-            `• Institución: ${assignedCol?.nombre || 'My College'}\n` +
-            `• Usuario: ${teacherUsername}\n` +
-            `• Correo Electrónico: ${newTeacherUser.correo}\n` +
-            `• Contraseña Aleatoria (8 caracteres): ${teacherPassword}\n\n` +
-            `=== PASOS PARA INICIAR SESIÓN ===\n` +
-            `1. Ingrese al portal oficial: https://dashboard.mycollege.com.mx\n` +
-            `2. Capture únicamente su Usuario (${teacherUsername}) y su contraseña.\n\n` +
-            `Recordatorio importante de seguridad: Una vez que ingrese a la plataforma, vaya al apartado de "Perfil" (Mi Perfil) y cambie su contraseña.`,
-          categoria: 'seguridad',
-          prioridad: 'alta',
-        });
-      }
+        if (newTeacherUser.correo) {
+          sendEmailNotification({
+            skipBellPanel: true,
+            colegioId: newTeacher.colegioId,
+            colegioNombre: assignedCol?.nombre || 'My College',
+            destinatarios: [newTeacherUser.correo],
+            rolesDestino: ['docente'],
+            usuariosDestino: [newTeacherUser.id, newTeacherUser.correo, teacherUsername],
+            asunto: `[My College] Alta de Usuario Docente y Credenciales de Acceso (${newTeacherUser.nombre})`,
+            cuerpo:
+              `Estimado(a) ${newTeacherUser.nombre}:\n\n` +
+              `Se ha registrado exitosamente su cuenta docente en ${assignedCol?.nombre || 'My College'}.\n\n` +
+              `=== CREDENCIALES OFICIALES DE ACCESO DOCENTE ===\n` +
+              `• Enlace de Acceso: https://dashboard.mycollege.com.mx\n` +
+              `• Institución: ${assignedCol?.nombre || 'My College'}\n` +
+              `• Usuario: ${teacherUsername}\n` +
+              `• Correo Electrónico: ${newTeacherUser.correo}\n` +
+              `• Contraseña Aleatoria (8 caracteres): ${teacherPassword}\n\n` +
+              `=== PASOS PARA INICIAR SESIÓN ===\n` +
+              `1. Ingrese al portal oficial: https://dashboard.mycollege.com.mx\n` +
+              `2. Capture únicamente su Usuario (${teacherUsername}) y su contraseña.\n\n` +
+              `Recordatorio importante de seguridad: Una vez que ingrese a la plataforma, vaya al apartado de "Perfil" (Mi Perfil) y cambie su contraseña.`,
+            categoria: 'seguridad',
+            prioridad: 'alta',
+          });
+        }
+      });
     }
 
     setColleges((prev) =>
@@ -6806,40 +6860,50 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     setPreenrollments((prev) => prev.map((p) => (p.id === id ? updatedReq : p)));
     apiClient.updatePreenrollment(id, updatedReq);
-    apiClient.createStudent(newStudent);
-    apiClient.createUser(newTutorUser);
-    apiClient.createUser(newStudentUser);
 
-    // 6. Dispatch Official Email Notification strictly to Tutor & Student with admission confirmation and credentials
-    sendEmailNotification({
-      skipBellPanel: true,
-      colegioId: req.colegioId,
-      colegioNombre: req.colegioNombre,
-      destinatarios: [req.tutorCorreo],
-      rolesDestino: ['tutor', 'alumno'],
-      usuariosDestino: [
-        newTutorUserId,
-        newStudentUserId,
-        req.tutorCorreo,
-        tutorUsuarioGenerado,
-        studentUsuarioGenerado,
-      ],
-      asunto: `[Admisiones] Solicitud Aceptada y Credenciales de Acceso (${req.alumnoNombreCompleto})`,
-      cuerpo:
-        `Estimado(a) ${req.tutorNombre}:\n\n` +
-        `Nos complace informarle que la solicitud de preinscripción para su hijo(a) ${req.alumnoNombreCompleto} ha sido ACEPTADA en ${req.colegioNombre} para ${req.grado}.\n\n` +
-        `=== CREDENCIALES DE ACCESO AL PORTAL ESCOLAR (TUTOR) ===\n` +
-        `• Enlace de Acceso: https://dashboard.mycollege.com.mx\n` +
-        `• Usuario Tutor: ${tutorUsuarioGenerado}\n` +
-        `• Contraseña Temporal: ${tutorPasswordTemporal}\n\n` +
-        `=== CREDENCIALES DE ACCESO DEL ALUMNO ===\n` +
-        `• Portal de Acceso: https://dashboard.mycollege.com.mx\n` +
-        `• Matrícula Asignada: ${matriculaGenerada}\n` +
-        `• Usuario Alumno: ${studentUsuarioGenerado}\n` +
-        `• Contraseña Alumno: ${studentPasswordTemporal}\n\n` +
-        `Recordatorio importante de seguridad: Una vez que ingrese a https://dashboard.mycollege.com.mx, diríjase al módulo "Mi Perfil" y cambie su contraseña por una personalizada.`,
-      categoria: 'comunicado',
-      prioridad: 'alta',
+    void Promise.all([
+      apiClient.createStudent(newStudent),
+      apiClient.createUser(newTutorUser),
+      apiClient.createUser(newStudentUser),
+    ]).then(([stOk, tutorOk, stUserOk]) => {
+      if (!stOk || !tutorOk || !stUserOk) {
+        emitPersistenceWarning(
+          `Uno o más registros de acceso para "${req.alumnoNombreCompleto}" no se confirmaron en MongoDB Atlas. Verifica tu conexión.`
+        );
+        return;
+      }
+
+      // 6. Dispatch Official Email Notification strictly to Tutor & Student after DB confirms persistence
+      sendEmailNotification({
+        skipBellPanel: true,
+        colegioId: req.colegioId,
+        colegioNombre: req.colegioNombre,
+        destinatarios: [req.tutorCorreo],
+        rolesDestino: ['tutor', 'alumno'],
+        usuariosDestino: [
+          newTutorUserId,
+          newStudentUserId,
+          req.tutorCorreo,
+          tutorUsuarioGenerado,
+          studentUsuarioGenerado,
+        ],
+        asunto: `[Admisiones] Solicitud Aceptada y Credenciales de Acceso (${req.alumnoNombreCompleto})`,
+        cuerpo:
+          `Estimado(a) ${req.tutorNombre}:\n\n` +
+          `Nos complace informarle que la solicitud de preinscripción para su hijo(a) ${req.alumnoNombreCompleto} ha sido ACEPTADA en ${req.colegioNombre} para ${req.grado}.\n\n` +
+          `=== CREDENCIALES DE ACCESO AL PORTAL ESCOLAR (TUTOR) ===\n` +
+          `• Enlace de Acceso: https://dashboard.mycollege.com.mx\n` +
+          `• Usuario Tutor: ${tutorUsuarioGenerado}\n` +
+          `• Contraseña Temporal: ${tutorPasswordTemporal}\n\n` +
+          `=== CREDENCIALES DE ACCESO DEL ALUMNO ===\n` +
+          `• Portal de Acceso: https://dashboard.mycollege.com.mx\n` +
+          `• Matrícula Asignada: ${matriculaGenerada}\n` +
+          `• Usuario Alumno: ${studentUsuarioGenerado}\n` +
+          `• Contraseña Alumno: ${studentPasswordTemporal}\n\n` +
+          `Recordatorio importante de seguridad: Una vez que ingrese a https://dashboard.mycollege.com.mx, diríjase al módulo "Mi Perfil" y cambie su contraseña por una personalizada.`,
+        categoria: 'comunicado',
+        prioridad: 'alta',
+      });
     });
 
     // 7. Add Notice in Comunicación y Avisos (without payment slip)
@@ -7026,7 +7090,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (target?.rol === 'alumno' || (currentUser.id === userId && currentUser.rol === 'alumno')) {
       return;
     }
-    apiClient.updateUser(userId, { password: newPassword });
+    void apiClient.updateUser(userId, { password: newPassword }).then((ok) => {
+      if (!ok) {
+        emitPersistenceWarning(
+          'No se pudo guardar el cambio de contraseña en MongoDB Atlas. Inicia sesión nuevamente e inténtalo otra vez.'
+        );
+      }
+    });
     setUsers((prev) =>
       prev.map((u) => (u.id === userId ? { ...u, password: newPassword } : u))
     );

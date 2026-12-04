@@ -52,8 +52,11 @@ export function emitPersistenceWarning(message: string): void {
 }
 
 async function reportWriteFailureIfNeeded(res: Response, fallbackMsg: string): Promise<void> {
-  if (res.ok || res.status === 401) return;
+  if (res.ok) return;
   let serverMsg = fallbackMsg;
+  if (res.status === 401) {
+    serverMsg = 'Tu sesión expiró o fue reiniciada en el servidor; inicia sesión nuevamente para guardar los cambios.';
+  }
   try {
     const data = await res.clone().json();
     if (data?.error && typeof data.error === 'string') {

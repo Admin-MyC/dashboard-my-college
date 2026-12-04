@@ -335,10 +335,11 @@ export const GradesModule: React.FC<GradesModuleProps> = ({ onNavigateTab }) => 
   }, [collegeStudents, isTeacherRole, currentTeacherProfile]);
 
   const filteredStudents = collegeStudents.filter((s) => {
+    const q = String(searchQuery || '').toLowerCase();
     const matchesSearch =
-      s.nombre.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      s.apellidos.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      s.matricula.toLowerCase().includes(searchQuery.toLowerCase());
+      String(s.nombre || '').toLowerCase().includes(q) ||
+      String(s.apellidos || '').toLowerCase().includes(q) ||
+      String(s.matricula || '').toLowerCase().includes(q);
     if (!matchesSearch) return false;
     if (selectedGroupFilter !== 'todos') {
       const [grado, grupo] = selectedGroupFilter.split(':::');

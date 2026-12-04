@@ -510,14 +510,14 @@ export const StudentsModule: React.FC = () => {
       ]
         .join(' ')
         .toLowerCase();
-      const studentUsername = getStudentUsername(s);
+      const studentUsername = String(getStudentUsername(s) || '');
       return (
-        s.nombre.toLowerCase().includes(q) ||
-        s.apellidos.toLowerCase().includes(q) ||
-        s.matricula.toLowerCase().includes(q) ||
+        String(s.nombre || '').toLowerCase().includes(q) ||
+        String(s.apellidos || '').toLowerCase().includes(q) ||
+        String(s.matricula || '').toLowerCase().includes(q) ||
         studentUsername.toLowerCase().includes(q) ||
-        studentLevel.toLowerCase().includes(q) ||
-        (s.tutorNombre || '').toLowerCase().includes(q) ||
+        String(studentLevel || '').toLowerCase().includes(q) ||
+        String(s.tutorNombre || '').toLowerCase().includes(q) ||
         teacherNames.includes(q)
       );
     });

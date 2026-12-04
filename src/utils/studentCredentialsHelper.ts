@@ -1,4 +1,4 @@
-import { Student } from '../types';
+import { Student } from '../types/index.js';
 
 /**
  * Strips accents/diacritics and non-alphanumeric characters from a string.

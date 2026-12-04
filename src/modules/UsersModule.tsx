@@ -304,12 +304,13 @@ export const UsersModule: React.FC<Props> = ({ collegeIdFilter = null }) => {
       }
     }
 
-    const resolvedUsername = u.usuarioLogin || ensureUserCredentials(u).usuarioLogin;
+    const resolvedUsername = String(u.usuarioLogin || ensureUserCredentials(u).usuarioLogin || '');
+    const q = String(searchQuery || '').toLowerCase();
     const matchesSearch =
-      u.nombre.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      u.correo.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      resolvedUsername.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      u.cargo.toLowerCase().includes(searchQuery.toLowerCase());
+      String(u.nombre || '').toLowerCase().includes(q) ||
+      String(u.correo || '').toLowerCase().includes(q) ||
+      resolvedUsername.toLowerCase().includes(q) ||
+      String(u.cargo || '').toLowerCase().includes(q);
     const matchesRole =
       selectedRoleFilter === 'todos' || u.rol === selectedRoleFilter;
     const isEffectivelyActive = !canRoleBeInactivated(u.rol) ? true : u.activo !== false;

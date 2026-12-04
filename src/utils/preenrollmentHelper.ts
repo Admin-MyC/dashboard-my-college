@@ -3,7 +3,7 @@ import {
   PreenrollmentLevel,
   PreenrollmentDocumentRequirement,
   PreenrollmentCollegeConfig,
-} from '../types';
+} from '../types/index.js';
 
 /**
  * Requisitos de documentos predeterminados para colegios

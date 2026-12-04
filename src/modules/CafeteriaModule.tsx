@@ -354,10 +354,10 @@ export const CafeteriaModule: React.FC<CafeteriaModuleProps> = ({
         return false;
       }
       if (productSearch.trim()) {
-        const q = productSearch.toLowerCase().trim();
-        const matchName = p.nombre.toLowerCase().includes(q);
-        const matchDesc = (p.descripcion || '').toLowerCase().includes(q);
-        const matchCat = p.categoria.toLowerCase().includes(q);
+        const q = String(productSearch || '').toLowerCase().trim();
+        const matchName = String(p.nombre || '').toLowerCase().includes(q);
+        const matchDesc = String(p.descripcion || '').toLowerCase().includes(q);
+        const matchCat = String(p.categoria || '').toLowerCase().includes(q);
         return matchName || matchDesc || matchCat;
       }
       return true;
@@ -392,7 +392,7 @@ export const CafeteriaModule: React.FC<CafeteriaModuleProps> = ({
       }
 
       if (orderSearch.trim()) {
-        const q = orderSearch.toLowerCase().trim();
+        const q = String(orderSearch || '').toLowerCase().trim();
 
         // Detectar si el texto ingresado o leído con escáner USB es un código/URL QR de alumno
         const detectedFromQr = extractStudentFromQr(orderSearch, collegeStudents);
@@ -402,12 +402,14 @@ export const CafeteriaModule: React.FC<CafeteriaModuleProps> = ({
           }
         }
 
-        const matchFolio = o.folio.toLowerCase().includes(q);
-        const matchStudent = o.estudianteNombre.toLowerCase().includes(q);
-        const matchMat = o.estado === 'entregada' && o.estudianteMatricula.toLowerCase().includes(q);
-        const matchTutor = o.tutorNombre.toLowerCase().includes(q);
-        const matchItem = o.items.some((it) => it.nombre.toLowerCase().includes(q));
-        const matchQrRaw = q.includes(o.estudianteMatricula.toLowerCase()) || q.includes(o.estudianteId.toLowerCase());
+        const matchFolio = String(o.folio || '').toLowerCase().includes(q);
+        const matchStudent = String(o.estudianteNombre || '').toLowerCase().includes(q);
+        const matchMat = o.estado === 'entregada' && String(o.estudianteMatricula || '').toLowerCase().includes(q);
+        const matchTutor = String(o.tutorNombre || '').toLowerCase().includes(q);
+        const matchItem = (o.items || []).some((it) => String(it.nombre || '').toLowerCase().includes(q));
+        const matchQrRaw =
+          (o.estudianteMatricula && q.includes(String(o.estudianteMatricula).toLowerCase())) ||
+          (o.estudianteId && q.includes(String(o.estudianteId).toLowerCase()));
         return matchFolio || matchStudent || matchMat || matchTutor || matchItem || matchQrRaw;
       }
       return true;

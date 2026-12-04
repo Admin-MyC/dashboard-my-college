@@ -25,7 +25,7 @@ import {
   StudentDiscountModel,
   CafeteriaOrderModel,
   ActiveSessionModel,
-} from '../models/schemas';
+} from '../models/schemas.js';
 import {
   isDataEncryptionEnabled,
   isEncryptedString,
@@ -34,7 +34,7 @@ import {
   decryptPlainObject,
   documentNeedsEncryption,
   type EncryptedModelConfig,
-} from '../security/dataEncryption';
+} from '../security/dataEncryption.js';
 import {
   COLLEGE_ENCRYPTION_CONFIG,
   USER_ENCRYPTION_CONFIG,
@@ -54,7 +54,7 @@ import {
   ACTIVITY_LOG_ENCRYPTION_CONFIG,
   CAFETERIA_ORDER_ENCRYPTION_CONFIG,
   ACTIVE_SESSION_ENCRYPTION_CONFIG,
-} from '../security/modelEncryptionConfigs';
+} from '../security/modelEncryptionConfigs.js';
 import {
   INITIAL_COLLEGES,
   INITIAL_USERS,
@@ -78,62 +78,70 @@ import {
   INITIAL_EVALUATION_CONCEPTS,
   INITIAL_STUDENT_EVALUATIONS,
   INITIAL_ACTIVITY_LOGS,
-} from '../../src/data/initialData';
-import { withDBTimeout } from './connection';
-import { ensureStudentCredentials } from '../../src/utils/studentCredentialsHelper';
-import { ensureUserCredentials } from '../../src/utils/preenrollmentHelper';
+} from '../../src/data/initialData.js';
+import { withDBTimeout } from './connection.js';
+import { ensureStudentCredentials } from '../../src/utils/studentCredentialsHelper.js';
+import { ensureUserCredentials } from '../../src/utils/preenrollmentHelper.js';
 
 export async function seedDatabaseIfEmpty() {
   try {
-    // Drop legacy unique index on User.correo if present so multiple college accounts can share an email
+    const [collegesCount, usersCount] = await Promise.all([
+      withDBTimeout(CollegeModel.countDocuments(), 4000, 'CollegeModel.countDocuments', true),
+      withDBTimeout(UserModel.countDocuments(), 4000, 'UserModel.countDocuments', true),
+    ]);
+
+    if (collegesCount > 0 || usersCount > 0) {
+      console.log(
+        `[MongoDB Seed] Base de datos activa (${collegesCount} colegios, ${usersCount} usuarios). Omitiendo siembra y modificaciones automáticas al reiniciar.`
+      );
+      return;
+    }
+
+    // Drop legacy unique index on User.correo only when initializing a brand-new database
     try {
-      await withDBTimeout(UserModel.collection.dropIndex('correo_1'), 2000, 'dropIndex correo_1');
+      await withDBTimeout(UserModel.collection.dropIndex('correo_1'), 2000, 'dropIndex correo_1', true);
     } catch {
       // Index does not exist or is already non-unique
     }
 
-    const collegesCount = await withDBTimeout(
-      CollegeModel.countDocuments(),
-      2500,
-      'CollegeModel.countDocuments'
-    );
-    if (collegesCount === 0) {
-      console.log('[MongoDB Seed] Base de datos vacía. Sembrando datos iniciales institucionales...');
-      await CollegeModel.insertMany(INITIAL_COLLEGES);
-      await UserModel.insertMany(INITIAL_USERS);
-      await StudentModel.insertMany(INITIAL_STUDENTS);
-      await TeacherModel.insertMany(INITIAL_TEACHERS);
-      await SubjectModel.insertMany(INITIAL_SUBJECTS);
-      await GradeRecordModel.insertMany(INITIAL_GRADES);
-      await IncidentModel.insertMany(INITIAL_INCIDENTS);
-      await PsychologyModel.insertMany(INITIAL_PSYCHOLOGY);
-      await LibraryBookModel.insertMany(INITIAL_LIBRARY);
-      await NoticeModel.insertMany(INITIAL_NOTICES);
-      await TeacherActivityModel.insertMany(INITIAL_ACTIVITIES);
-      await TaskOrExamModel.insertMany(INITIAL_TASKS_EXAMS);
-      await AttendanceModel.insertMany(INITIAL_ATTENDANCE);
-      await CampusModel.insertMany(INITIAL_CAMPUSES);
-      await SchoolCycleModel.insertMany(INITIAL_SCHOOL_CYCLES);
-      await CalendarDayModel.insertMany(INITIAL_CALENDAR_DAYS);
-      await GroupScheduleModel.insertMany(INITIAL_GROUP_SCHEDULES);
-      await MonthlyTuitionModel.insertMany(INITIAL_MONTHLY_TUITIONS);
-      await BillingConceptModel.insertMany(INITIAL_BILLING_CONCEPTS);
-      await EvaluationConceptModel.insertMany(INITIAL_EVALUATION_CONCEPTS);
-      await StudentEvaluationModel.insertMany(INITIAL_STUDENT_EVALUATIONS);
-      await ActivityLogModel.insertMany(INITIAL_ACTIVITY_LOGS);
-      console.log('[MongoDB Seed] ¡Siembra de datos iniciales completada exitosamente!');
-    } else {
-      console.log(`[MongoDB Seed] Base de datos activa con ${collegesCount} colegios registrados.`);
-    }
+    console.log('[MongoDB Seed] Base de datos vacía. Sembrando datos iniciales institucionales...');
+    await CollegeModel.insertMany(INITIAL_COLLEGES);
+    await UserModel.insertMany(INITIAL_USERS);
+    await StudentModel.insertMany(INITIAL_STUDENTS);
+    await TeacherModel.insertMany(INITIAL_TEACHERS);
+    await SubjectModel.insertMany(INITIAL_SUBJECTS);
+    await GradeRecordModel.insertMany(INITIAL_GRADES);
+    await IncidentModel.insertMany(INITIAL_INCIDENTS);
+    await PsychologyModel.insertMany(INITIAL_PSYCHOLOGY);
+    await LibraryBookModel.insertMany(INITIAL_LIBRARY);
+    await NoticeModel.insertMany(INITIAL_NOTICES);
+    await TeacherActivityModel.insertMany(INITIAL_ACTIVITIES);
+    await TaskOrExamModel.insertMany(INITIAL_TASKS_EXAMS);
+    await AttendanceModel.insertMany(INITIAL_ATTENDANCE);
+    await CampusModel.insertMany(INITIAL_CAMPUSES);
+    await SchoolCycleModel.insertMany(INITIAL_SCHOOL_CYCLES);
+    await CalendarDayModel.insertMany(INITIAL_CALENDAR_DAYS);
+    await GroupScheduleModel.insertMany(INITIAL_GROUP_SCHEDULES);
+    await MonthlyTuitionModel.insertMany(INITIAL_MONTHLY_TUITIONS);
+    await BillingConceptModel.insertMany(INITIAL_BILLING_CONCEPTS);
+    await EvaluationConceptModel.insertMany(INITIAL_EVALUATION_CONCEPTS);
+    await StudentEvaluationModel.insertMany(INITIAL_STUDENT_EVALUATIONS);
+    await ActivityLogModel.insertMany(INITIAL_ACTIVITY_LOGS);
+    console.log('[MongoDB Seed] ¡Siembra de datos iniciales completada exitosamente!');
 
-    // 1. Encrypt any pre-existing unencrypted documents & repair missing/stale blind indexes FIRST
+    // Encrypt freshly seeded initial documents if DATA_ENCRYPTION_KEY is active
     if (isDataEncryptionEnabled()) {
       await encryptExistingDatabaseRecords();
     }
 
     // 2. Backfill ONLY missing credentials for Users (strictly non-destructive: never overwrite existing non-empty logins/passwords)
     const initialUserMap = new Map(INITIAL_USERS.map((iu) => [iu.id, iu]));
-    const allUsers = await UserModel.find({}).lean();
+    const allUsers = await withDBTimeout(
+      UserModel.find({}).select('-avatar').lean(),
+      8000,
+      'seed UserModel.find',
+      true
+    );
     const userBulkOps: any[] = [];
     for (const u of allUsers) {
       // Never overwrite credentials if any key field could not be decrypted
@@ -175,7 +183,12 @@ export async function seedDatabaseIfEmpty() {
     }
 
     // 3. Backfill ONLY missing student credentials & missing linked student User accounts (strictly non-destructive)
-    const allStudents = await StudentModel.find({}).lean();
+    const allStudents = await withDBTimeout(
+      StudentModel.find({}).select('-foto').lean(),
+      8000,
+      'seed StudentModel.find',
+      true
+    );
     const existingStudentUsersByEstId = new Map<string, any>();
     const existingStudentUsersByLogin = new Map<string, any>();
     for (const u of allUsers) {
@@ -334,10 +347,16 @@ async function encryptExistingDatabaseRecords() {
         topKeys.add(b.hashField);
       }
 
+      const projection: Record<string, 1> = { _id: 1 };
+      for (const k of topKeys) {
+        projection[k] = 1;
+      }
+
       const rawDocs = await withDBTimeout(
-        model.collection.find({}).toArray(),
-        5000,
-        `encryptExisting:${name}`
+        model.collection.find({}, { projection }).toArray(),
+        8000,
+        `encryptExisting:${name}`,
+        true
       );
 
       const bulkOps: any[] = [];
@@ -369,7 +388,8 @@ async function encryptExistingDatabaseRecords() {
         await withDBTimeout(
           model.collection.bulkWrite(bulkOps, { ordered: false }),
           8000,
-          `encryptExistingBulk:${name}`
+          `encryptExistingBulk:${name}`,
+          true
         );
         totalMigrated += bulkOps.length;
       }

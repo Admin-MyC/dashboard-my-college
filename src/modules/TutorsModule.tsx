@@ -190,26 +190,28 @@ export const TutorsModule: React.FC<Props> = ({ collegeIdFilter }) => {
   // Filtered tutors
   const filteredTutors = useMemo(() => {
     return tutorsList.filter((tutor) => {
-      const term = searchTerm.toLowerCase().trim();
+      const term = String(searchTerm || '').toLowerCase().trim();
       const matchSearch =
         !term ||
-        tutor.nombre.toLowerCase().includes(term) ||
-        tutor.correo.toLowerCase().includes(term) ||
-        (tutor.telefono && tutor.telefono.includes(term)) ||
-        (tutor.usuarioLogin && tutor.usuarioLogin.toLowerCase().includes(term)) ||
-        tutor.alumnosVinculados.some(
+        String(tutor.nombre || '').toLowerCase().includes(term) ||
+        String(tutor.correo || '').toLowerCase().includes(term) ||
+        (tutor.telefono && String(tutor.telefono).includes(term)) ||
+        (tutor.usuarioLogin && String(tutor.usuarioLogin).toLowerCase().includes(term)) ||
+        (tutor.alumnosVinculados || []).some(
           (a) =>
-            a.nombre.toLowerCase().includes(term) ||
-            a.apellidos.toLowerCase().includes(term) ||
-            (a.curp && a.curp.toLowerCase().includes(term)) ||
-            a.matricula.toLowerCase().includes(term)
+            String(a.nombre || '').toLowerCase().includes(term) ||
+            String(a.apellidos || '').toLowerCase().includes(term) ||
+            (a.curp && String(a.curp).toLowerCase().includes(term)) ||
+            String(a.matricula || '').toLowerCase().includes(term)
         );
 
       const matchOrigin = filterOrigin === 'todos' || tutor.origenRegistro === filterOrigin;
 
       const matchGrade =
         filterGrade === 'todos' ||
-        tutor.alumnosVinculados.some((a) => a.grado.toLowerCase().includes(filterGrade.toLowerCase()));
+        (tutor.alumnosVinculados || []).some((a) =>
+          String(a.grado || '').toLowerCase().includes(String(filterGrade || '').toLowerCase())
+        );
 
       return matchSearch && matchOrigin && matchGrade;
     });

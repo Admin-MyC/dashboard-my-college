@@ -288,10 +288,11 @@ export const CollegesModule: React.FC<Props> = ({
   const [tempShieldUrl, setTempShieldUrl] = useState('');
 
   const filteredColleges = colleges.filter((col) => {
+    const q = String(searchQuery || '').toLowerCase();
     const matchesSearch =
-      col.nombre.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      col.codigoCCT.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      col.director.toLowerCase().includes(searchQuery.toLowerCase());
+      String(col.nombre || '').toLowerCase().includes(q) ||
+      String(col.codigoCCT || '').toLowerCase().includes(q) ||
+      String(col.director || '').toLowerCase().includes(q);
     const matchesPlan = filterPlan === 'todos' || col.plan === filterPlan;
     const matchesPayment = filterPayment === 'todos' || col.estadoPago === filterPayment;
     const matchesModoPrueba =
